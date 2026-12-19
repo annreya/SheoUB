@@ -18,7 +18,7 @@ use sheo_ui::{Block, Button, Page};
 use crate::botapi::{BotApi, esc, rich_article_result, rich_button_row};
 use crate::heroku_mods::{self, HModule};
 use crate::registry::{CommandContext, CommandDef, Module};
-use crate::runtime::{AccountRuntime, PendingInline};
+use crate::runtime::AccountRuntime;
 
 pub struct HelpModule;
 
@@ -177,8 +177,39 @@ fn fill(template: &str, args: &[&str]) -> String {
     out
 }
 
-/// Renders the Rich Message help article with module buttons for the chat `scope`.
-fn render_home(account: &AccountRuntime, scope: i64) -> String {
+const HELP_COLUMNS: usize = 3;
+const HELP_PAGE_SIZE: usize = 28;
+
+fn push_button_rows(html: &mut String, buttons: &[(String, String)]) {
+    for chunk in buttons.chunks(HELP_COLUMNS) {
+        html.push_str(&rich_button_row(chunk));
+        html.push('\n');
+    }
+}
+
+fn is_service(entry: &ModEntry) -> bool {
+    entry.heroku.is_none()
+}
+
+fn module_button(entry: &ModEntry, scope: i64, page: usize) -> (String, String) {
+    let mut marks = String::new();
+    if entry.disabled {
+        marks.push_str(" ⛔");
+    }
+    if entry.hidden {
+        marks.push_str(" 👁");
+    }
+    (
+        format!("{} {}{}", entry.icon, truncate(&entry.name, 24), marks),
+        format!("h:m:{scope}:{page}:{}", entry.key),
+    )
+}
+
+/// Renders the Rich Message help article for the chat `scope` and `page`.
+///
+/// Regular (Heroku/Python) modules come first; built-in service modules are collapsed under
+/// their own heading. At most [`HELP_PAGE_SIZE`] buttons per page, 3 columns per row.
+fn render_home(account: &AccountRuntime, scope: i64, page: usize) -> String {
     let lang = account.lang();
     let theme = account.theme();
     let entries = collect_modules(account);
@@ -191,38 +222,79 @@ fn render_home(account: &AccountRuntime, scope: i64) -> String {
         theme.icons.module,
         esc(&hk(lang, "help", "name")),
     );
-    if let Some(summary) = Some(hk(lang, "help", "rich_modules")) {
-        html.push_str(&format!("<p><b>{}</b></p>\n", esc(&summary)));
-    }
 
-    let columns: usize = account
-        .store
-        .lock()
-        .ok()
-        .and_then(|store| store.get::<u64>("help.columns"))
-        .unwrap_or(2)
-        .clamp(1, 3) as usize;
-    let mut buttons: Vec<(String, String)> = entries
-        .iter()
-        .map(|entry| {
-            let mut marks = String::new();
-            if entry.disabled {
-                marks.push_str(" ⛔");
-            }
-            if entry.hidden {
-                marks.push_str(" 👁");
-            }
-            (
-                format!("{} {}{}", entry.icon, truncate(&entry.name, 24), marks),
-                format!("h:m:{scope}:{}", entry.key),
-            )
-        })
+    let mut regular: Vec<&ModEntry> = entries.iter().filter(|entry| !is_service(entry)).collect();
+    let mut service: Vec<&ModEntry> = entries.iter().filter(|entry| is_service(entry)).collect();
+    regular.sort_by_key(|entry| entry.name.to_lowercase());
+    service.sort_by_key(|entry| entry.name.to_lowercase());
+    let service_total = service.len();
+    let ordered: Vec<&ModEntry> = regular.into_iter().chain(service).collect();
+    let page_count = ordered.len().div_ceil(HELP_PAGE_SIZE).max(1);
+    let page = page.min(page_count - 1);
+    let start = page * HELP_PAGE_SIZE;
+    let page_entries: Vec<&ModEntry> = ordered
+        .into_iter()
+        .skip(start)
+        .take(HELP_PAGE_SIZE)
         .collect();
-    while !buttons.is_empty() {
-        let take = columns.min(buttons.len());
-        let row: Vec<(String, String)> = buttons.drain(..take).collect();
-        html.push_str(&rich_button_row(&row));
-        html.push('\n');
+
+    let regular_buttons: Vec<(String, String)> = page_entries
+        .iter()
+        .filter(|entry| !is_service(entry))
+        .map(|entry| module_button(entry, scope, page))
+        .collect();
+    let service_buttons: Vec<(String, String)> = page_entries
+        .iter()
+        .filter(|entry| is_service(entry))
+        .map(|entry| module_button(entry, scope, page))
+        .collect();
+
+    if !regular_buttons.is_empty() {
+        html.push_str(&format!(
+            "<p><b>{}</b></p>\n",
+            esc(&hk(lang, "help", "rich_modules"))
+        ));
+        push_button_rows(&mut html, &regular_buttons);
+    }
+    if !service_buttons.is_empty() {
+        let open = if regular_buttons.is_empty() { " open" } else { "" };
+        html.push_str(&format!(
+            "<details{open}><summary><b>{} ({})</b></summary>\n",
+            esc(&hk(lang, "help", "rich_core")),
+            service_total
+        ));
+        push_button_rows(&mut html, &service_buttons);
+        html.push_str("</details>\n");
+    }
+    if regular_buttons.is_empty() && service_buttons.is_empty() {
+        html.push_str(&format!(
+            "<p><b>{}</b></p>\n",
+            esc(&hk(lang, "help", "rich_modules"))
+        ));
+    }
+    if page_count > 1 {
+        let indicator = fill(
+            &t(lang, "help.page_indicator"),
+            &[&(page + 1).to_string(), &page_count.to_string()],
+        );
+        html.push_str(&format!("<p>{}</p>\n", esc(&indicator)));
+        let mut nav: Vec<(String, String)> = Vec::new();
+        if page > 0 {
+            nav.push((
+                t(lang, "help.prev_page"),
+                format!("h:home:{scope}:{}", page - 1),
+            ));
+        }
+        if page + 1 < page_count {
+            nav.push((
+                t(lang, "help.next_page"),
+                format!("h:home:{scope}:{}", page + 1),
+            ));
+        }
+        if !nav.is_empty() {
+            html.push_str(&rich_button_row(&nav));
+            html.push('\n');
+        }
     }
     let unloaded = unloaded_count(account);
     if unloaded > 0 {
@@ -235,7 +307,7 @@ fn render_home(account: &AccountRuntime, scope: i64) -> String {
 }
 
 /// Renders a module card Rich Message article: commands in monospace and action buttons.
-fn render_module(account: &AccountRuntime, key: &str, scope: i64) -> Option<String> {
+fn render_module(account: &AccountRuntime, key: &str, scope: i64, page: usize) -> Option<String> {
     let lang = account.lang();
     let entry = entry_by_key(account, key)?;
     let undoc = hk(lang, "help", "undoc");
@@ -311,61 +383,34 @@ fn render_module(account: &AccountRuntime, key: &str, scope: i64) -> Option<Stri
         t(lang, "help.ui_disable")
     };
     html.push_str(&rich_button_row(&[
-        (hk(lang, "heroku_config", "back_btn"), format!("h:home:{scope}")),
-        (t(lang, "help.ui_refresh"), format!("h:m:{scope}:{key}")),
+        (hk(lang, "heroku_config", "back_btn"), format!("h:home:{scope}:{page}")),
+        (t(lang, "help.ui_refresh"), format!("h:m:{scope}:{page}:{key}")),
     ]));
     html.push('\n');
     if entry.is_heroku() {
         html.push_str(&rich_button_row(&[
-            (t(lang, "help.ui_file"), format!("h:f:{scope}:{key}")),
-            (hide_label, format!("h:h:{scope}:{key}")),
+            (t(lang, "help.ui_file"), format!("h:f:{scope}:{page}:{key}")),
+            (hide_label, format!("h:h:{scope}:{page}:{key}")),
         ]));
         html.push('\n');
         html.push_str(&rich_button_row(&[
-            (toggle_label, format!("h:t:{scope}:{key}")),
-            (t(lang, "help.ui_unload"), format!("h:u:{scope}:{key}")),
+            (toggle_label, format!("h:t:{scope}:{page}:{key}")),
+            (t(lang, "help.ui_unload"), format!("h:u:{scope}:{page}:{key}")),
         ]));
         html.push('\n');
     } else {
-        html.push_str(&rich_button_row(&[(hide_label, format!("h:h:{scope}:{key}"))]));
+        html.push_str(&rich_button_row(&[(
+            hide_label,
+            format!("h:h:{scope}:{page}:{key}"),
+        )]));
         html.push('\n');
-        html.push_str(&rich_button_row(&[(toggle_label, format!("h:t:{scope}:{key}"))]));
+        html.push_str(&rich_button_row(&[(
+            toggle_label,
+            format!("h:t:{scope}:{page}:{key}"),
+        )]));
         html.push('\n');
     }
     Some(html)
-}
-
-/// Registers a rich article for the inline bot and makes the userbot post it into `peer`.
-async fn send_inline_panel(
-    account: &AccountRuntime,
-    peer: PeerRef,
-    chat_id: i64,
-    title: &str,
-    description: &str,
-    html: String,
-) -> anyhow::Result<()> {
-    let username = account
-        .config
-        .read()
-        .ok()
-        .and_then(|cfg| cfg.inline_bot.username.clone())
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| anyhow::anyhow!("inline bot username is unknown"))?;
-    let token = format!("h{:032x}", rand::random::<u128>());
-    account.register_inline_unit(
-        token.clone(),
-        PendingInline {
-            title: title.to_string(),
-            description: description.to_string(),
-            html,
-        },
-    );
-    account.remember_panel_peer(chat_id, peer);
-    if let Err(err) = account.tg.send_inline_result(&username, &token, peer).await {
-        let _ = account.take_inline_unit(&token);
-        return Err(err);
-    }
-    Ok(())
 }
 
 /// Sends the interactive Rich Message help panel into the chat where `.help` was typed.
@@ -374,14 +419,11 @@ pub async fn open_help_panel(
     peer: PeerRef,
     chat_id: i64,
 ) -> anyhow::Result<()> {
-    if account.bot_api().is_none() {
-        anyhow::bail!("inline bot is not running");
-    }
     let lang = account.lang();
     let theme = account.theme();
     let title = format!("{} {}", theme.icons.module, hk(lang, "help", "name"));
-    let html = render_home(account, chat_id);
-    send_inline_panel(account, peer, chat_id, &title, "SheoUB", html).await
+    let html = render_home(account, chat_id, 0);
+    crate::inline_panel::send_article(account, peer, chat_id, &title, "SheoUB", html).await
 }
 
 /// Sends the Rich Message module card into the chat where `.help <module>` was typed.
@@ -391,14 +433,11 @@ pub async fn open_module_panel(
     chat_id: i64,
     key: &str,
 ) -> anyhow::Result<()> {
-    if account.bot_api().is_none() {
-        anyhow::bail!("inline bot is not running");
-    }
     let entry = entry_by_key(account, key).ok_or_else(|| anyhow::anyhow!("unknown module"))?;
-    let html = render_module(account, key, chat_id).ok_or_else(|| anyhow::anyhow!("cannot render module"))?;
+    let html = render_module(account, key, chat_id, 0).ok_or_else(|| anyhow::anyhow!("cannot render module"))?;
     let title = format!("{} {}", entry.icon, entry.name);
     let description = truncate(&entry.description, 80);
-    send_inline_panel(account, peer, chat_id, &title, &description, html).await
+    crate::inline_panel::send_article(account, peer, chat_id, &title, &description, html).await
 }
 
 fn toggle_hidden(account: &AccountRuntime, hidden_key: &str) -> anyhow::Result<bool> {
@@ -479,7 +518,7 @@ fn decode_rich_callback(raw: &str) -> String {
     ] {
         if let Ok(bytes) = engine.decode(raw) {
             if let Ok(text) = String::from_utf8(bytes) {
-                if text.starts_with("h:") || text.starts_with('/') {
+                if text.starts_with("h:") || text.starts_with("c:") || text.starts_with('/') {
                     return text;
                 }
             }
@@ -563,41 +602,72 @@ pub async fn handle_callback(
         return Ok(());
     }
 
+    // Confirmation / prompt callbacks (`c:<token>:<action>`).
+    if data.starts_with("c:") {
+        crate::builtin::security::handle_callback(
+            account,
+            api,
+            &cb_id,
+            &data,
+            inline_message_id.as_deref(),
+            chat_id,
+            message_id,
+        )
+        .await?;
+        return Ok(());
+    }
+
     if data == "h:home" || data.starts_with("h:home:") {
-        let scope = data
-            .strip_prefix("h:home:")
+        let rest = data.strip_prefix("h:home:").unwrap_or("");
+        let mut fields = rest.splitn(2, ':');
+        let scope = fields
+            .next()
             .and_then(|value| value.parse::<i64>().ok())
             .or(chat_id)
             .unwrap_or(account.id);
-        let html = render_home(account, scope);
+        let page = fields
+            .next()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let html = render_home(account, scope, page);
         edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
         api.answer_callback(&cb_id, "", false).await;
         return Ok(());
     }
 
-    // Format: `h:<kind>:<scope>:<key>`; legacy buttons without scope are still understood.
-    let parts: Vec<&str> = data.splitn(4, ':').collect();
+    // Format: `h:<kind>:<scope>:<page>:<key>`; legacy buttons are still understood.
+    let parts: Vec<&str> = data.splitn(5, ':').collect();
     if parts.len() < 3 || parts[0] != "h" {
         api.answer_callback(&cb_id, "", false).await;
         return Ok(());
     }
     let action = parts[1];
-    let (scope, key) = if parts.len() >= 4 {
+    let (scope, page, key) = if parts.len() >= 5 {
+        match (parts[2].parse::<i64>(), parts[3].parse::<usize>()) {
+            (Ok(scope), Ok(page)) => (scope, page, parts[4].to_string()),
+            _ => (
+                chat_id.unwrap_or(account.id),
+                0,
+                format!("{}:{}", parts[2], parts[3]),
+            ),
+        }
+    } else if parts.len() == 4 {
         match parts[2].parse::<i64>() {
-            Ok(scope) => (scope, parts[3].to_string()),
+            Ok(scope) => (scope, 0, parts[3].to_string()),
             Err(_) => (
                 chat_id.unwrap_or(account.id),
+                0,
                 format!("{}:{}", parts[2], parts[3]),
             ),
         }
     } else {
-        (chat_id.unwrap_or(account.id), String::new())
+        (chat_id.unwrap_or(account.id), 0, String::new())
     };
 
     match action {
         "m" => {
-            let html =
-                render_module(account, &key, scope).unwrap_or_else(|| render_home(account, scope));
+            let html = render_module(account, &key, scope, page)
+                .unwrap_or_else(|| render_home(account, scope, page));
             edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
             api.answer_callback(&cb_id, "", false).await;
         }
@@ -611,7 +681,7 @@ pub async fn handle_callback(
                 lang,
                 if hidden { "help.toast_hidden" } else { "help.toast_shown" },
             );
-            if let Some(html) = render_module(account, &key, scope) {
+            if let Some(html) = render_module(account, &key, scope, page) {
                 edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
             }
             api.answer_callback(&cb_id, &toast, false).await;
@@ -626,7 +696,7 @@ pub async fn handle_callback(
                 lang,
                 if disabled { "help.toast_disabled" } else { "help.toast_enabled" },
             );
-            if let Some(html) = render_module(account, &key, scope) {
+            if let Some(html) = render_module(account, &key, scope, page) {
                 edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
             }
             api.answer_callback(&cb_id, &toast, false).await;
@@ -673,7 +743,7 @@ pub async fn handle_callback(
             if let Some(module) = &entry.heroku {
                 match unload_heroku_module(account, module) {
                     Ok(()) => {
-                        let html = render_home(account, scope);
+                        let html = render_home(account, scope, page);
                         edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html)
                             .await?;
                         api.answer_callback(&cb_id, &t(lang, "help.toast_unloaded"), false)

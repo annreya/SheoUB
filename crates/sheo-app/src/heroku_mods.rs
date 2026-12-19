@@ -67,6 +67,22 @@ pub fn unloaded_dir(root: &Path) -> PathBuf {
     modules_dir(root).join("unloaded")
 }
 
+/// Moves a loaded Heroku module file into `<data>/heroku_modules/unloaded/`.
+pub fn unload_module(module: &HModule) -> anyhow::Result<()> {
+    let Some(parent) = module.file.parent() else {
+        anyhow::bail!("invalid module path");
+    };
+    let target_dir = parent.join("unloaded");
+    std::fs::create_dir_all(&target_dir)?;
+    let Some(file_name) = module.file.file_name() else {
+        anyhow::bail!("invalid module file name");
+    };
+    let target = target_dir.join(file_name);
+    let _ = std::fs::remove_file(&target);
+    std::fs::rename(&module.file, &target)?;
+    Ok(())
+}
+
 /// Lists Heroku modules found in `<data>/heroku_modules/` (top level only).
 pub fn scan(account: &AccountRuntime) -> Vec<HModule> {
     let dir = modules_dir(&account.paths.root);
@@ -113,7 +129,7 @@ pub fn find_command(account: &AccountRuntime, invoked: &str) -> Option<(HModule,
     })
 }
 
-fn parse_module(source: &str, path: &Path) -> Option<HModule> {
+pub fn parse_module(source: &str, path: &Path) -> Option<HModule> {
     let stem = path
         .file_stem()
         .and_then(|value| value.to_str())

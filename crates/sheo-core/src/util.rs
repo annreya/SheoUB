@@ -195,6 +195,79 @@ pub fn format_duration(total_secs: u64) -> String {
     parts.join(" ")
 }
 
+/// Replaces Heroku-style positional `{}` placeholders one by one.
+pub fn fill_placeholders(template: &str, args: &[&str]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    for arg in args {
+        if let Some(index) = rest.find("{}") {
+            out.push_str(&rest[..index]);
+            out.push_str(arg);
+            rest = &rest[index + 2..];
+        } else {
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Replaces named `{key}` placeholders in a template (e.g. `{prefix}`, `{0}`).
+pub fn apply_template(template: &str, pairs: &[(&str, &str)]) -> String {
+    let mut out = template.to_string();
+    for (key, value) in pairs {
+        out = out.replace(&format!("{{{key}}}"), value);
+    }
+    out
+}
+
+/// Converts Telegram/Heroku HTML into readable plain text (best-effort fallback).
+pub fn html_to_plain(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '<' {
+            let mut tag = String::new();
+            for c in chars.by_ref() {
+                if c == '>' {
+                    break;
+                }
+                tag.push(c);
+            }
+            let lower = tag.trim().to_lowercase();
+            if lower.starts_with("br")
+                || lower.starts_with("hr")
+                || lower.starts_with("/p")
+                || lower.starts_with("/blockquote")
+                || lower.starts_with("/li")
+                || lower.starts_with("/details")
+                || lower.starts_with("/summary")
+                || lower.starts_with("/h")
+                || lower.starts_with("/footer")
+                || lower.starts_with("/pre")
+            {
+                out.push('\n');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    let decoded = out
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    decoded
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

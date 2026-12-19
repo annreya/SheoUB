@@ -18,6 +18,65 @@ use tracing::{debug, info, warn};
 pub use grammers_client::client::PasswordToken;
 pub use grammers_client::client::LoginToken;
 
+/// Minimal information about an arbitrary Telegram user (command target, reply sender, owner…).
+#[derive(Clone, Debug)]
+pub struct UserInfo {
+    pub id: i64,
+    pub first_name: String,
+    pub last_name: Option<String>,
+    pub username: Option<String>,
+    pub is_bot: bool,
+}
+
+impl UserInfo {
+    pub fn from_id(id: i64) -> Self {
+        Self {
+            id,
+            first_name: id.to_string(),
+            last_name: None,
+            username: None,
+            is_bot: false,
+        }
+    }
+
+    pub fn display_name(&self) -> String {
+        match &self.last_name {
+            Some(last) if !last.trim().is_empty() => {
+                format!("{} {}", self.first_name.trim(), last.trim()).trim().to_string()
+            }
+            _ => {
+                let first = self.first_name.trim();
+                if !first.is_empty() {
+                    first.to_string()
+                } else if let Some(username) = self.username.as_deref().filter(|u| !u.is_empty()) {
+                    format!("@{username}")
+                } else {
+                    self.id.to_string()
+                }
+            }
+        }
+    }
+}
+
+/// Extracts user information from a grammers peer (returns `None` for chats/channels).
+pub fn user_info_from_peer(peer: &grammers_client::peer::Peer) -> Option<UserInfo> {
+    let grammers_client::peer::Peer::User(user) = peer else {
+        return None;
+    };
+    Some(UserInfo {
+        id: user.id().bare_id()?,
+        first_name: user.first_name().unwrap_or_default().to_string(),
+        last_name: user.last_name().map(str::to_string),
+        username: user.username().map(str::to_string),
+        is_bot: user.is_bot(),
+    })
+}
+
+/// Returns the sender of a message when it is a user (not a chat/channel).
+pub fn message_sender_info(message: &ChatMessage) -> Option<UserInfo> {
+    message.sender().and_then(user_info_from_peer)
+}
+
 /// Minimal information about the logged-in Telegram user.
 #[derive(Clone, Debug)]
 pub struct TlUser {
@@ -151,6 +210,54 @@ impl AccountClient {
     /// Gracefully closes the connection pool.
     pub fn quit(&self) {
         self.handle.quit();
+    }
+
+    /// Fetches a single message by id in `peer`.
+    pub async fn get_message(
+        &self,
+        peer: PeerRef,
+        message_id: i32,
+    ) -> anyhow::Result<Option<ChatMessage>> {
+        let mut messages = self.client.get_messages_by_id(peer, &[message_id]).await?;
+        Ok(messages.pop().flatten())
+    }
+
+    /// Downloads the media of a message into memory, returning `(file_name, bytes)`.
+    pub async fn download_media_bytes(
+        &self,
+        message: &ChatMessage,
+    ) -> anyhow::Result<Option<(String, Vec<u8>)>> {
+        use grammers_client::media::Media;
+        let Some(media) = message.media() else {
+            return Ok(None);
+        };
+        let name = match &media {
+            Media::Document(document) => document
+                .name()
+                .filter(|value| !value.is_empty())
+                .unwrap_or("file.bin")
+                .to_string(),
+            Media::Photo(_) => "photo.jpg".to_string(),
+            _ => "file.bin".to_string(),
+        };
+        let dir = std::env::temp_dir().join("gigatool").join("sheo-downloads");
+        std::fs::create_dir_all(&dir)?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = dir.join(format!("{}-{nanos}.bin", std::process::id()));
+        let downloaded = message
+            .download_media(&path)
+            .await
+            .map_err(|err| anyhow::anyhow!("download failed: {err}"))?;
+        if !downloaded {
+            let _ = std::fs::remove_file(&path);
+            return Ok(None);
+        }
+        let bytes = std::fs::read(&path)?;
+        let _ = std::fs::remove_file(&path);
+        Ok(Some((name, bytes)))
     }
 
     /// Sends a rich message with a plain-text fallback (the fallback is what old clients show).

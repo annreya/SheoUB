@@ -112,24 +112,17 @@ impl NoNickModule {
 
     async fn toggle_user(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
-        let Some(raw) = ctx.first_arg() else {
-            let text = tf(lang, "nonick.usage_user", &[("prefix", &ctx.account.prefix())]);
-            return self.reply(ctx, false, text).await;
-        };
-        let raw = raw.to_string();
-        let target: Option<i64> = if let Ok(id) = raw.parse::<i64>() {
-            Some(id)
-        } else if let Some(name) = raw.strip_prefix('@') {
-            match ctx.account.tg.resolve_username(name).await {
-                Ok(Some(peer)) => sheo_tl::message_user_id(&peer.id),
-                _ => None,
+        let raw = ctx.first_arg().map(str::to_string);
+        let target = match crate::targets::resolve_user_target(ctx, raw.as_deref()).await {
+            Ok(user) => user.id,
+            Err(crate::targets::TargetError::NotFound(value)) => {
+                let text = tf(lang, "settings.target_not_found", &[("target", &value)]);
+                return self.reply(ctx, false, text).await;
             }
-        } else {
-            None
-        };
-        let Some(target) = target else {
-            let text = tf(lang, "settings.target_not_found", &[("target", &raw)]);
-            return self.reply(ctx, false, text).await;
+            Err(_) => {
+                let text = tf(lang, "nonick.usage_user", &[("prefix", &ctx.account.prefix())]);
+                return self.reply(ctx, false, text).await;
+            }
         };
         let enabled = {
             let mut store = ctx

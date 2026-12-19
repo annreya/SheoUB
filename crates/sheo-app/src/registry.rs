@@ -101,6 +101,26 @@ impl CommandContext {
     pub async fn reply_rich_html(&self, html: impl Into<String>, fallback: impl Into<String>) -> anyhow::Result<()> {
         self.account.reply_rich_html(self, html.into(), fallback.into()).await
     }
+
+    /// Fetches the message this command replies to (when any).
+    pub async fn reply_message(&self) -> Option<grammers_client::message::Message> {
+        let reply_to = self.reply_to?;
+        self.account.fetch_message(self.peer, reply_to).await
+    }
+
+    /// Returns the replied message author when it is a user.
+    pub async fn reply_sender_info(&self) -> Option<sheo_tl::UserInfo> {
+        let message = self.reply_message().await?;
+        sheo_tl::message_sender_info(&message)
+    }
+
+    /// Downloads a file attached to the replied message as `(file_name, bytes)`.
+    pub async fn reply_file(&self) -> anyhow::Result<Option<(String, Vec<u8>)>> {
+        let Some(message) = self.reply_message().await else {
+            return Ok(None);
+        };
+        self.account.download_media_bytes(&message).await
+    }
 }
 
 /// A feature module that provides commands (and, in the future, watchers).

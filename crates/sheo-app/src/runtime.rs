@@ -63,6 +63,8 @@ pub struct AccountRuntime {
     pending_inline: Mutex<HashMap<String, PendingInline>>,
     /// Chat peers where interactive panels were sent (for userbot-side file delivery).
     panel_peers: Mutex<HashMap<i64, PeerRef>>,
+    /// Pending callback payloads keyed by a random token (confirmation forms etc.).
+    pending_callbacks: Mutex<HashMap<String, serde_json::Value>>,
 }
 
 impl AccountRuntime {
@@ -93,7 +95,28 @@ impl AccountRuntime {
             ignored_edits: Mutex::new(std::collections::HashSet::new()),
             pending_inline: Mutex::new(HashMap::new()),
             panel_peers: Mutex::new(HashMap::new()),
+            pending_callbacks: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Stores a callback payload under a random token (confirmation buttons, prompts).
+    pub fn register_callback(&self, token: String, payload: serde_json::Value) {
+        if let Ok(mut pending) = self.pending_callbacks.lock() {
+            if pending.len() >= 256 {
+                pending.clear();
+            }
+            pending.insert(token, payload);
+        }
+    }
+
+    /// Takes (removes) a callback payload by its token.
+    pub fn take_callback(&self, token: &str) -> Option<serde_json::Value> {
+        self.pending_callbacks.lock().ok()?.remove(token)
+    }
+
+    /// Peeks a callback payload without removing it.
+    pub fn peek_callback(&self, token: &str) -> Option<serde_json::Value> {
+        self.pending_callbacks.lock().ok()?.get(token).cloned()
     }
 
     /// Registers a rich article that the inline bot will return for `token`.
@@ -147,6 +170,29 @@ impl AccountRuntime {
         let _ = store.set("runtime.seen", &seen);
         let _ = store.save();
         false
+    }
+
+    /// Fetches a single message in `peer` (used for replied-message arguments).
+    pub async fn fetch_message(
+        &self,
+        peer: PeerRef,
+        message_id: i32,
+    ) -> Option<grammers_client::message::Message> {
+        match self.tg.get_message(peer, message_id).await {
+            Ok(message) => message,
+            Err(err) => {
+                debug!("fetch_message({message_id}) failed: {err}");
+                None
+            }
+        }
+    }
+
+    /// Downloads media of a message into memory as `(file_name, bytes)`.
+    pub async fn download_media_bytes(
+        &self,
+        message: &grammers_client::message::Message,
+    ) -> anyhow::Result<Option<(String, Vec<u8>)>> {
+        self.tg.download_media_bytes(message).await
     }
 
     /// Stores the inline-bot API client once the bot has been started.
@@ -251,6 +297,46 @@ impl AccountRuntime {
             Some(list) if !list.is_empty() => list,
             _ => vec![self.prefix()],
         }
+    }
+
+    /// Personal prefixes of a user (`command_prefixes` in Heroku terms).
+    pub fn personal_prefixes(&self, user_id: i64) -> Option<Vec<String>> {
+        let map: HashMap<String, Vec<String>> = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get("settings.command_prefixes"))
+            .unwrap_or_default();
+        map.get(&user_id.to_string())
+            .cloned()
+            .filter(|list| !list.is_empty())
+    }
+
+    /// Prefixes effective for `user_id`: personal prefixes override the global ones for
+    /// other users; the account owner always uses the global list (same as Heroku).
+    pub fn prefixes_for(&self, user_id: i64) -> Vec<String> {
+        if user_id == self.id {
+            self.prefixes()
+        } else {
+            self.personal_prefixes(user_id).unwrap_or_else(|| self.prefixes())
+        }
+    }
+
+    /// Primary prefix effective for `user_id`.
+    pub fn prefix_for(&self, user_id: i64) -> String {
+        self.prefixes_for(user_id)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| self.prefix())
+    }
+
+    /// Whether long / non-standard prefixes are allowed (`allow_nonstandart_prefixes`).
+    pub fn allow_nonstandard_prefixes(&self) -> bool {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<bool>("settings.allow_nonstandart_prefixes"))
+            .unwrap_or(false)
     }
 
     /// Command aliases: alias -> "command [preset args]".

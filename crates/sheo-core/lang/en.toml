@@ -38,6 +38,9 @@ ui_title = "Help"
 ui_intro = "Modules: {modules} · hidden: {hidden} · commands: {commands}"
 ui_pick = "Tap a module to open its card:"
 ui_unloaded = "Unloaded Heroku modules: {count} (heroku_modules/unloaded)"
+page_indicator = "Page {}/{}"
+prev_page = "◀️ Back"
+next_page = "Next ▶️"
 ui_back = "◀️ Back"
 ui_refresh = "🔄 Refresh"
 ui_file = "📄 File"
@@ -134,6 +137,7 @@ saved_title = "Saved"
 saved = "Setting {key} changed to \"{value}\"."
 bad_key_title = "Unknown setting"
 bad_key = "No such key. See the key list in {prefix}settings."
+bad_value_bool = "The value must be true or false."
 prefixes = "Prefixes"
 prefix_incorrect = "Invalid prefix: empty, \"s\", with spaces or longer than 5 characters."
 prefix_saved = "Prefix changed to \"{prefix}\"."
@@ -617,3 +621,15 @@ desc = "NoNick chats list"
 desc = "allow a command to work without a mention"
 [cmd.nonickcmds]
 desc = "NoNick commands list"
+
+[cmd.loadmod]
+desc = "load a Heroku module from a .py file (reply to the file)"
+
+[cmd.unloadmod]
+desc = "unload a Heroku module"
+
+[cmd.ml]
+desc = "send the module file"
+
+[cmd.clearmodules]
+desc = "unload all Heroku modules"

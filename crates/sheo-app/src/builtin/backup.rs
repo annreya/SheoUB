@@ -111,10 +111,48 @@ impl BackupModule {
         ctx.reply_page(page).await
     }
 
+    /// Path for restore: explicit argument, or a backup file attached to the replied message.
+    async fn resolve_restore_path(&self, ctx: &CommandContext) -> Option<PathBuf> {
+        if let Some(raw) = ctx.first_arg() {
+            return resolve_path(&ctx.account, Some(raw));
+        }
+        if ctx.reply_to.is_some() {
+            match ctx.reply_file().await {
+                Ok(Some((name, bytes))) => {
+                    let dir = backups_dir(&ctx.account);
+                    let safe: String = name
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect();
+                    let file_name = if safe.to_ascii_lowercase().ends_with(".json") {
+                        safe
+                    } else {
+                        format!("{safe}.json")
+                    };
+                    let target = dir.join(format!("reply-{}-{file_name}", now_secs()));
+                    if let Err(err) = std::fs::write(&target, &bytes) {
+                        warn!("cannot save replied backup file: {err}");
+                        return None;
+                    }
+                    return Some(target);
+                }
+                Ok(None) => {}
+                Err(err) => warn!("cannot download replied backup file: {err}"),
+            }
+        }
+        resolve_path(&ctx.account, None)
+    }
+
     async fn restore_store_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let theme = ctx.account.theme();
-        let Some(path) = resolve_path(&ctx.account, ctx.first_arg()) else {
+        let Some(path) = self.resolve_restore_path(ctx).await else {
             let page = Page::new()
                 .h2(format!("{} {}", theme.icons.warn, t(lang, "backup.title")))
                 .p(t(lang, "backup.no_backups"));
@@ -163,7 +201,7 @@ impl BackupModule {
     async fn restore_mods_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let theme = ctx.account.theme();
-        let Some(path) = resolve_path(&ctx.account, ctx.first_arg()) else {
+        let Some(path) = self.resolve_restore_path(ctx).await else {
             let page = Page::new()
                 .h2(format!("{} {}", theme.icons.warn, t(lang, "backup.title")))
                 .p(t(lang, "backup.no_backups"));

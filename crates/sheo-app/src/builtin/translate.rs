@@ -1,11 +1,59 @@
 ﻿use async_trait::async_trait;
 use grammers_tl_types as tl;
-use sheo_core::{Permission, t, tf};
-use sheo_ui::Page;
+use sheo_core::util::{escape_html, html_to_plain};
+use sheo_core::{Lang, Permission, t};
+use sheo_tl::message_text;
 
 use crate::registry::{CommandContext, CommandDef, Module};
 
 pub struct TranslateModule;
+
+fn hk_translate(lang: Lang, key: &str) -> String {
+    t(lang, &format!("hk.translate.{key}"))
+}
+
+async fn reply_html(ctx: &CommandContext, html: &str) -> anyhow::Result<()> {
+    let fallback = html_to_plain(html);
+    ctx.reply_rich_html(html.to_string(), fallback).await
+}
+
+async fn google_translate(ctx: &CommandContext, to_lang: &str, text: &str) -> anyhow::Result<String> {
+    let proxy = ctx
+        .account
+        .config
+        .read()
+        .ok()
+        .and_then(|cfg| cfg.proxy_url.clone());
+    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15));
+    if let Some(proxy_url) = proxy.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        builder = builder.proxy(reqwest::Proxy::all(proxy_url)?);
+    }
+    let client = builder.build()?;
+    let response = client
+        .get("https://translate.googleapis.com/translate_a/single")
+        .query(&[
+            ("client", "gtx"),
+            ("sl", "auto"),
+            ("tl", to_lang),
+            ("dt", "t"),
+            ("q", text),
+        ])
+        .send()
+        .await?;
+    let value: serde_json::Value = response.json().await?;
+    let mut out = String::new();
+    if let Some(segments) = value.get(0).and_then(|item| item.as_array()) {
+        for segment in segments {
+            if let Some(part) = segment.get(0).and_then(|item| item.as_str()) {
+                out.push_str(part);
+            }
+        }
+    }
+    if out.trim().is_empty() {
+        anyhow::bail!("empty translation");
+    }
+    Ok(out)
+}
 
 #[async_trait]
 impl Module for TranslateModule {
@@ -22,31 +70,54 @@ impl Module for TranslateModule {
             CommandDef::new("translate", "cmd.translate.desc")
                 .aliases(&["tr"])
                 .permission(Permission::Everyone)
-                .usage("<СЏР·С‹Рє> <С‚РµРєСЃС‚>"),
+                .usage("[код языка] [текст]"),
         ]
     }
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
-        let theme = ctx.account.theme();
         let args = ctx.args.trim();
-        let mut split = args.splitn(2, char::is_whitespace);
-        let to_lang = split.next().unwrap_or("").trim().to_lowercase();
-        let text = split.next().unwrap_or("").trim();
+        let default_lang = hk_translate(lang, "language");
+        let (to_lang, text_arg): (String, Option<String>) = if args.is_empty() {
+            (default_lang, None)
+        } else {
+            let mut split = args.splitn(2, char::is_whitespace);
+            let first = split.next().unwrap_or("").trim();
+            let rest = split
+                .next()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let looks_like_code = (2..=5).contains(&first.len())
+                && first
+                    .chars()
+                    .all(|c| c.is_ascii_alphabetic() || c == '-');
+            if looks_like_code {
+                (first.to_lowercase(), rest)
+            } else {
+                (default_lang, Some(args.to_string()))
+            }
+        };
 
-        if to_lang.is_empty() || text.is_empty() || to_lang.len() > 12 {
-            let page = Page::new()
-                .h2(format!("{} {}", theme.icons.warn, t(lang, "translate.title")))
-                .p(tf(lang, "translate.usage", &[("prefix", &ctx.account.prefix())]));
-            return ctx.reply_page(page).await;
-        }
+        let text = if let Some(text) = text_arg {
+            text
+        } else {
+            let Some(reply) = ctx.reply_message().await else {
+                return reply_html(ctx, &hk_translate(lang, "no_args")).await;
+            };
+            let text = message_text(&reply);
+            if text.trim().is_empty() {
+                return reply_html(ctx, &hk_translate(lang, "no_args")).await;
+            }
+            text
+        };
 
         let request = tl::functions::messages::TranslateText {
             peer: Some(ctx.peer.into()),
             id: None,
             text: Some(vec![tl::enums::TextWithEntities::Entities(
                 tl::types::TextWithEntities {
-                    text: text.to_string(),
+                    text: text.clone(),
                     entities: Vec::new(),
                 },
             )]),
@@ -54,7 +125,7 @@ impl Module for TranslateModule {
             tone: None,
         };
 
-        match ctx.account.tg.client.invoke(&request).await {
+        let translated = match ctx.account.tg.client.invoke(&request).await {
             Ok(tl::enums::messages::TranslatedText::TranslateResult(result)) => {
                 let mut translated = String::new();
                 for item in result.result {
@@ -64,21 +135,29 @@ impl Module for TranslateModule {
                         }
                     }
                 }
-                let page = Page::new()
-                    .h2(format!("{} {}", theme.icons.info, t(lang, "translate.title")))
-                    .quote(text.to_string(), None)
-                    .p(translated)
-                    .footer(tf(lang, "translate.to", &[("lang", &to_lang)]));
-                ctx.reply_page(page).await
+                if translated.trim().is_empty() {
+                    None
+                } else {
+                    Some(translated)
+                }
             }
             Err(err) => {
-                let page = Page::new()
-                    .h2(format!("{} {}", theme.icons.err, t(lang, "translate.title")))
-                    .p(tf(lang, "translate.failed_reason", &[("error", &err.to_string())]));
-                ctx.reply_page(page).await
+                tracing::debug!("telegram translate failed: {err}");
+                None
             }
-        }
+        };
+        let translated = match translated {
+            Some(text) => text,
+            None => match google_translate(ctx, &to_lang, &text).await {
+                Ok(text) => text,
+                Err(err) => {
+                    tracing::warn!("google translate failed: {err}");
+                    return reply_html(ctx, &hk_translate(lang, "error")).await;
+                }
+            },
+        };
+        let html = hk_translate(lang, "translated_text")
+            .replace("{tr_text}", &escape_html(&translated));
+        reply_html(ctx, &html).await
     }
 }
-
-

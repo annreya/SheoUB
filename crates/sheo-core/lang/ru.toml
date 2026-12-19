@@ -38,6 +38,9 @@ ui_title = "Справка"
 ui_intro = "Модулей: {modules} · скрыто: {hidden} · команд: {commands}"
 ui_pick = "Нажми на модуль, чтобы открыть его карточку:"
 ui_unloaded = "Выгруженных Heroku-модулей: {count} (папка heroku_modules/unloaded)"
+page_indicator = "Страница {}/{}"
+prev_page = "◀️ Назад"
+next_page = "Вперёд ▶️"
 ui_back = "◀️ Назад"
 ui_refresh = "🔄 Обновить"
 ui_file = "📄 Файл"
@@ -134,6 +137,7 @@ saved_title = "Сохранено"
 saved = "Параметр {key} изменён на «{value}»."
 bad_key_title = "Неизвестный параметр"
 bad_key = "Такого ключа нет. Список ключей — в {prefix}settings."
+bad_value_bool = "Значение должно быть true или false."
 prefixes = "Префиксы"
 prefix_incorrect = "Недопустимый префикс: пустой, «s», с пробелами или длиннее 5 символов."
 prefix_saved = "Префикс изменён: «{prefix}»"
@@ -617,3 +621,15 @@ desc = "список чатов NoNick"
 desc = "разрешить команде работу без упоминания"
 [cmd.nonickcmds]
 desc = "список команд NoNick"
+
+[cmd.loadmod]
+desc = "загрузить Heroku-модуль из .py-файла (ответом на файл)"
+
+[cmd.unloadmod]
+desc = "выгрузить Heroku-модуль"
+
+[cmd.ml]
+desc = "отправить файл модуля"
+
+[cmd.clearmodules]
+desc = "выгрузить все Heroku-модули"

@@ -2,10 +2,12 @@ pub mod botapi;
 pub mod botfather;
 pub mod builtin;
 pub mod heroku_mods;
+pub mod inline_panel;
 pub mod inline_ui;
 pub mod registry;
 pub mod runtime;
 pub mod security_state;
+pub mod targets;
 pub mod worker;
 
 pub use registry::{

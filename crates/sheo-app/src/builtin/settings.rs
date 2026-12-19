@@ -1,15 +1,18 @@
 //! Account settings and the core management commands ported from the reference userbot:
 //! prefixes, aliases, command/module toggles, blacklists, database cleanup, installation guide.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use sheo_core::{Permission, t, tf};
+use sheo_core::util::{apply_template, escape_html, fill_placeholders, html_to_plain};
+use sheo_core::{Lang, Permission, t, tf};
 use sheo_ui::Page;
 
 use crate::registry::{CommandContext, CommandDef, Module};
+use crate::security_state::{load_sgroups, load_tsec_users};
+use crate::targets::resolve_user_target;
 
 const TEXT_KEYS: [&str; 4] = ["brand", "sub_bullet", "icon.ok", "icon.err"];
 
@@ -144,7 +147,7 @@ impl SettingsModule {
                 t(lang, "settings.keys_title"),
                 false,
                 vec![sheo_ui::Block::Paragraph(format!(
-                    "prefix, lang, brand, sub_bullet, icon.ok, icon.err, icon.info, icon.warn, icon.bullet, icon.arrow, icon.command, icon.module, icon.star, icon.clock, icon.user"
+                    "prefix, lang, brand, sub_bullet, allow_nonstandart_prefixes, icon.ok, icon.err, icon.info, icon.warn, icon.bullet, icon.arrow, icon.command, icon.module, icon.star, icon.clock, icon.user"
                 ))],
             )
             .footer(tf(lang, "settings.footer", &[("prefix", &prefix)]));
@@ -187,6 +190,30 @@ impl SettingsModule {
                 } else {
                     return self.bad_value(ctx, "settings.help_columns_invalid").await;
                 }
+            }
+            "allow_nonstandart_prefixes" => {
+                let parsed = match value.to_lowercase().as_str() {
+                    "true" | "yes" | "1" | "on" | "да" => true,
+                    "false" | "no" | "0" | "off" | "нет" => false,
+                    _ => return self.bad_value(ctx, "settings.bad_value_bool").await,
+                };
+                {
+                    let mut store = ctx
+                        .account
+                        .store
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+                    store.set("settings.allow_nonstandart_prefixes", &parsed)?;
+                    store.save()?;
+                }
+                let page = Page::new()
+                    .h2(format!("{} {}", theme.icons.ok, t(lang, "settings.saved_title")))
+                    .p(tf(
+                        lang,
+                        "settings.saved",
+                        &[("key", &key), ("value", &value)],
+                    ));
+                return ctx.reply_page(page).await;
             }
             other => {
                 if let Some(icon) = other.strip_prefix("icon.") {
@@ -260,66 +287,145 @@ impl SettingsModule {
     }
 
     async fn set_prefix(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let args = ctx.arg_list();
-        if args.len() != 1 || prefix_invalid(args[0]) {
-            return self.reply_tf(ctx, false, "settings.prefix_incorrect", &[]).await;
+        let mut args: Vec<String> = ctx.arg_list().into_iter().map(str::to_string).collect();
+        let mut explicit_target: Option<String> = None;
+        if let Some(index) = args.iter().position(|arg| arg == "--user") {
+            if index + 1 >= args.len() {
+                return self
+                    .prefix_notice(ctx, &hk_prefix(ctx.lang, "what_prefix"))
+                    .await;
+            }
+            explicit_target = Some(args.remove(index + 1));
+            args.remove(index);
+        } else if args.len() == 2 {
+            explicit_target = args.pop();
         }
-        let value = args[0].to_string();
-        {
-            let mut store = ctx
-                .account
-                .store
-                .lock()
-                .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            store.set("settings.prefix", &value)?;
-            store.remove("settings.prefixes");
-            store.save()?;
+        if args.len() != 1 {
+            return self
+                .prefix_notice(ctx, &hk_prefix(ctx.lang, "what_prefix"))
+                .await;
         }
-        self.reply_tf(ctx, true, "settings.prefix_saved", &[("prefix", &value)])
-            .await
+        self.apply_prefixes(ctx, &args, explicit_target).await
     }
 
     async fn set_prefixes(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let args = ctx.arg_list();
-        if args.is_empty() || args.iter().any(|p| prefix_invalid(p)) {
-            return self.reply_tf(ctx, false, "settings.prefix_incorrect", &[]).await;
-        }
-        if args.len() == 1
-            && (args[0] == "-" || args[0].eq_ignore_ascii_case("reset") || args[0].eq_ignore_ascii_case("off"))
-        {
-            {
-                let mut store = ctx
-                    .account
-                    .store
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-                store.remove("settings.prefixes");
-                store.save()?;
+        let mut args: Vec<String> = ctx.arg_list().into_iter().map(str::to_string).collect();
+        let mut explicit_target: Option<String> = None;
+        if let Some(index) = args.iter().position(|arg| arg == "--user") {
+            if index + 1 >= args.len() {
+                return self
+                    .prefix_notice(ctx, &hk_prefix(ctx.lang, "what_prefixes"))
+                    .await;
             }
-            let prefix = ctx.account.prefix();
+            explicit_target = Some(args.remove(index + 1));
+            args.remove(index);
+        }
+        if args.is_empty() {
             return self
-                .reply_tf(ctx, true, "settings.prefixes_reset", &[("prefix", &prefix)])
+                .prefix_notice(ctx, &hk_prefix(ctx.lang, "what_prefixes"))
                 .await;
         }
-        let mut list: Vec<String> = Vec::new();
-        for item in args {
-            let value = item.to_string();
-            if !list.contains(&value) {
-                list.push(value);
+        self.apply_prefixes(ctx, &args, explicit_target).await
+    }
+
+    async fn prefix_notice(&self, ctx: &CommandContext, html: &str) -> anyhow::Result<()> {
+        let fallback = html_to_plain(html);
+        ctx.reply_rich_html(html.to_string(), fallback).await
+    }
+
+    async fn apply_prefixes(
+        &self,
+        ctx: &CommandContext,
+        prefixes_raw: &[String],
+        explicit_target: Option<String>,
+    ) -> anyhow::Result<()> {
+        let lang = ctx.lang;
+        let allow_nonstandard = ctx.account.allow_nonstandard_prefixes();
+        if prefixes_raw.iter().any(|prefix| {
+            prefix.is_empty()
+                || prefix == "s"
+                || prefix.chars().any(char::is_whitespace)
+                || (prefix.chars().count() != 1 && !allow_nonstandard)
+        }) {
+            return self
+                .prefix_notice(ctx, &hk_prefix(lang, "prefix_incorrect"))
+                .await;
+        }
+        let mut prefixes: Vec<String> = Vec::new();
+        for prefix in prefixes_raw {
+            if !prefixes.contains(prefix) {
+                prefixes.push(prefix.clone());
             }
         }
+        let mut target_name = ctx.account.user.full_name();
+        let target_id = if let Some(raw) = explicit_target {
+            match resolve_user_target(ctx, Some(&raw)).await {
+                Ok(user) => {
+                    target_name = user.display_name();
+                    user.id
+                }
+                Err(_) => {
+                    let html = fill_placeholders(
+                        &hk_prefix(lang, "invalid_id_or_username"),
+                        &[&escape_html(&raw)],
+                    );
+                    return self.prefix_notice(ctx, &html).await;
+                }
+            }
+        } else if ctx.reply_to.is_some() {
+            match ctx.reply_sender_info().await {
+                Some(user) if user.id != ctx.account.id && user_has_access(ctx, user.id) => {
+                    target_name = user.display_name();
+                    user.id
+                }
+                _ => ctx.sender_id,
+            }
+        } else {
+            ctx.sender_id
+        };
+        if target_id != ctx.account.id && !user_has_access(ctx, target_id) {
+            return self
+                .prefix_notice(ctx, &hk_prefix(lang, "id_not_found_scgroup"))
+                .await;
+        }
+        let old_prefixes = ctx.account.prefixes_for(target_id);
         {
             let mut store = ctx
                 .account
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            store.set("settings.prefixes", &list)?;
+            if target_id == ctx.account.id {
+                store.set("settings.prefix", &prefixes[0])?;
+                store.set("settings.prefixes", &prefixes)?;
+            } else {
+                let mut personal: HashMap<String, Vec<String>> = store
+                    .get("settings.command_prefixes")
+                    .unwrap_or_default();
+                personal.insert(target_id.to_string(), prefixes.clone());
+                store.set("settings.command_prefixes", &personal)?;
+            }
             store.save()?;
         }
-        let joined = list.join(" ");
-        self.reply_tf(ctx, true, "settings.prefixes_saved", &[("list", &joined)])
-            .await
+        let new_prefix = ctx.account.prefix_for(target_id);
+        let template_key = match (target_id == ctx.account.id, old_prefixes.len() > 1) {
+            (true, false) => "prefix_set",
+            (true, true) => "prefixes_set",
+            (false, false) => "entity_prefix_set",
+            (false, true) => "entity_prefixes_set",
+        };
+        let template = hk_prefix(lang, template_key);
+        let html = fill_placeholders(&template, &["👍"]);
+        let html = apply_template(
+            &html,
+            &[
+                ("newprefix", &escape_html(&new_prefix)),
+                ("oldprefix", &escape_html(&old_prefixes.join(" "))),
+                ("entity_name", &escape_html(&target_name)),
+                ("entity_id", &target_id.to_string()),
+            ],
+        );
+        self.prefix_notice(ctx, &html).await
     }
 
     async fn add_alias(&self, ctx: &CommandContext) -> anyhow::Result<()> {
@@ -514,19 +620,41 @@ impl SettingsModule {
 
     async fn load_aliases(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let prefix = ctx.account.prefix();
-        let Some(raw_path) = ctx.first_arg() else {
+        let (raw, path_text): (String, String) = if let Some(raw_path) = ctx.first_arg() {
+            let path = PathBuf::from(raw_path);
+            match std::fs::read_to_string(&path) {
+                Ok(raw) => (raw, path.display().to_string()),
+                Err(err) => {
+                    return self
+                        .reply_tf(ctx, false, "settings.load_failed", &[("error", &err.to_string())])
+                        .await;
+                }
+            }
+        } else if ctx.reply_to.is_some() {
+            match ctx.reply_file().await {
+                Ok(Some((name, bytes))) => match String::from_utf8(bytes) {
+                    Ok(raw) => (raw, name),
+                    Err(err) => {
+                        return self
+                            .reply_tf(ctx, false, "settings.load_failed", &[("error", &err.to_string())])
+                            .await;
+                    }
+                },
+                Ok(None) => {
+                    return self
+                        .reply_tf(ctx, false, "settings.usage_loadaliases", &[("prefix", &prefix)])
+                        .await;
+                }
+                Err(err) => {
+                    return self
+                        .reply_tf(ctx, false, "settings.load_failed", &[("error", &err.to_string())])
+                        .await;
+                }
+            }
+        } else {
             return self
                 .reply_tf(ctx, false, "settings.usage_loadaliases", &[("prefix", &prefix)])
                 .await;
-        };
-        let path = PathBuf::from(raw_path);
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(err) => {
-                return self
-                    .reply_tf(ctx, false, "settings.load_failed", &[("error", &err.to_string())])
-                    .await;
-            }
         };
         let value: Value = match serde_json::from_str(&raw) {
             Ok(value) => value,
@@ -590,7 +718,6 @@ impl SettingsModule {
             store.set("settings.aliases", &aliases)?;
             store.save()?;
         }
-        let path_text = path.display().to_string();
         let count = loaded.len().to_string();
         let page = {
             let lang = ctx.lang;
@@ -887,7 +1014,21 @@ impl SettingsModule {
 
     async fn blacklist_user(&self, ctx: &CommandContext, add: bool) -> anyhow::Result<()> {
         let prefix = ctx.account.prefix();
-        let Some(raw) = ctx.first_arg() else {
+        let raw_opt = ctx.first_arg().map(str::to_string);
+        let target: i64 = if let Some(raw) = raw_opt {
+            match resolve_user_target(ctx, Some(&raw)).await {
+                Ok(user) => user.id,
+                Err(_) => {
+                    return self
+                        .reply_tf(ctx, false, "settings.target_not_found", &[("target", &raw)])
+                        .await;
+                }
+            }
+        } else if let Ok(user) = resolve_user_target(ctx, None).await {
+            user.id
+        } else if ctx.is_private {
+            ctx.chat_id
+        } else {
             let key = if add {
                 "settings.who_to_blacklist"
             } else {
@@ -895,36 +1036,9 @@ impl SettingsModule {
             };
             return self.reply_tf(ctx, false, key, &[("prefix", &prefix)]).await;
         };
-        let raw = raw.to_string();
-        let target: i64 = if let Ok(id) = raw.parse::<i64>() {
-            id
-        } else if let Some(name) = raw.strip_prefix('@') {
-            match ctx.account.tg.resolve_username(name).await {
-                Ok(Some(peer)) => sheo_tl::message_user_id(&peer.id).unwrap_or_default(),
-                Ok(None) => {
-                    return self
-                        .reply_tf(ctx, false, "settings.target_not_found", &[("target", &raw)])
-                        .await;
-                }
-                Err(err) => {
-                    return self
-                        .reply_tf(
-                            ctx,
-                            false,
-                            "settings.target_not_found",
-                            &[("target", &err.to_string())],
-                        )
-                        .await;
-                }
-            }
-        } else {
-            return self
-                .reply_tf(ctx, false, "settings.target_not_found", &[("target", &raw)])
-                .await;
-        };
         if target == 0 {
             return self
-                .reply_tf(ctx, false, "settings.target_not_found", &[("target", &raw)])
+                .reply_tf(ctx, false, "settings.target_not_found", &[("target", "0")])
                 .await;
         }
         if add && (target == ctx.account.id || ctx.account.owners_list().contains(&target)) {
@@ -1014,11 +1128,26 @@ impl SettingsModule {
     }
 }
 
-fn prefix_invalid(value: &str) -> bool {
-    value.is_empty()
-        || value == "s"
-        || value.chars().any(char::is_whitespace)
-        || value.chars().count() > 5
+fn hk_prefix(lang: Lang, key: &str) -> String {
+    t(lang, &format!("hk.settings.{key}"))
+}
+
+fn user_has_access(ctx: &CommandContext, user_id: i64) -> bool {
+    if user_id == ctx.account.id || ctx.account.owners_list().contains(&user_id) {
+        return true;
+    }
+    let Ok(store) = ctx.account.store.lock() else {
+        return false;
+    };
+    if load_sgroups(&store)
+        .values()
+        .any(|group| group.users.contains(&user_id))
+    {
+        return true;
+    }
+    load_tsec_users(&store)
+        .iter()
+        .any(|rule| rule.target == user_id)
 }
 
 fn valid_alias_name(name: &str) -> bool {

@@ -1,11 +1,19 @@
 //! Security: sudo list, additional owners, security groups (`sgroup`), temporary rules (`tsec`)
 //! and inline query policy.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use async_trait::async_trait;
-use sheo_core::{Permission, Store, t, tf};
+use serde_json::{Value, json};
+use sheo_core::util::{apply_template, escape_html, fill_placeholders, html_to_plain};
+use sheo_core::{Lang, Permission, Store, t, tf};
 use sheo_ui::Page;
 
+use crate::botapi::{BotApi, rich_button_row};
 use crate::registry::{CommandContext, CommandDef, Module};
+use crate::runtime::AccountRuntime;
+use crate::targets::{TargetError, resolve_user_target};
 use crate::security_state::{
     KEY_ALLOW_INLINE_QUERY, KEY_SGROUPS, KEY_TSEC_CHAT, KEY_TSEC_USER, Rule, SGroup, TRule,
     load_sgroups, load_tsec_chats, load_tsec_users, now_ts,
@@ -132,116 +140,259 @@ impl SecurityModule {
         ctx.reply_page(page).await
     }
 
-    async fn manage_owners(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+    async fn respond_html(&self, ctx: &CommandContext, html: &str) -> anyhow::Result<()> {
+        let fallback = html_to_plain(html);
+        ctx.reply_rich_html(html.to_string(), fallback).await
+    }
+
+    async fn target_error(&self, ctx: &CommandContext, err: TargetError) -> anyhow::Result<()> {
         let lang = ctx.lang;
-        let theme = ctx.account.theme();
-        let extra = ctx.account.owners_list();
-
-        if ctx.command == "ownerlist" {
-            let mut page = Page::new()
-                .h2(format!("{} {}", theme.icons.user, t(lang, "security.owners_title")))
-                .p(tf(
-                    lang,
-                    "security.owner",
-                    &[
-                        ("name", &ctx.account.user.full_name()),
-                        ("id", &ctx.account.id.to_string()),
-                    ],
-                ));
-            if extra.is_empty() {
-                page = page.p(t(lang, "security.owners_empty"));
-            } else {
-                page = page.list(extra.iter().map(|id| id.to_string()).collect());
+        let html = match err {
+            TargetError::NoUser => hk_security(lang, "no_user"),
+            TargetError::NotAUser => hk_security(lang, "not_a_user"),
+            TargetError::NotFound(raw) => {
+                fill_s(&hk_security(lang, "target_not_found"), &[&escape_html(&raw)])
             }
-            page = page.footer(tf(
-                lang,
-                "security.owners_usage",
-                &[("prefix", &ctx.account.prefix())],
-            ));
-            return ctx.reply_page(page).await;
-        }
+        };
+        self.respond_html(ctx, &html).await
+    }
 
+    async fn manage_owners(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        match ctx.command {
+            "ownerlist" => self.owner_list(ctx).await,
+            "owneradd" => self.owner_add(ctx).await,
+            _ => self.owner_remove(ctx).await,
+        }
+    }
+
+    async fn owner_list(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let lang = ctx.lang;
+        let mut ids = vec![ctx.account.id];
+        for id in ctx.account.owners_list() {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let meta: HashMap<String, String> = ctx
+            .account
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get("security.owners_meta"))
+            .unwrap_or_default();
+        let mut lines = Vec::new();
+        for id in ids {
+            let name = if id == ctx.account.id {
+                ctx.account.user.full_name()
+            } else {
+                meta.get(&id.to_string())
+                    .cloned()
+                    .unwrap_or_else(|| id.to_string())
+            };
+            let url = format!("tg://user?id={id}");
+            let mut line = fill_s(&hk_security(lang, "li"), &[&url, &escape_html(&name)]);
+            if let Some(prefixes) = ctx.account.personal_prefixes(id) {
+                let formatted = format!("<code>{}</code>", escape_html(&format_prefixes(&prefixes)));
+                line.push_str(&format!(
+                    " ({})",
+                    fill_s(&hk_security(lang, "list_prefix"), &[&formatted])
+                ));
+            }
+            lines.push(line);
+        }
+        let html = fill_s(&hk_security(lang, "owner_list"), &[&lines.join("\n")]);
+        self.respond_html(ctx, &html).await
+    }
+
+    async fn owner_add(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let lang = ctx.lang;
         let args = ctx.arg_list();
-        let mut target_raw: Option<String> = None;
-        let mut enable_nonick = false;
-        let mut invalid = false;
-        let mut iter = args.iter().copied();
-        while let Some(arg) = iter.next() {
+        let mut force = false;
+        let mut nonick = false;
+        let mut prefixes: Vec<String> = Vec::new();
+        let mut targets: Vec<String> = Vec::new();
+        let mut index = 0;
+        while index < args.len() {
+            let arg = args[index];
             match arg {
-                "-f" | "--force" => {}
-                "-n" | "--nonick" => enable_nonick = true,
+                "-f" | "--force" => force = true,
+                "-n" | "--nonick" => nonick = true,
                 "-p" | "--prefix" => {
-                    let _ = iter.next();
-                }
-                other => {
-                    if target_raw.is_none() {
-                        target_raw = Some(other.to_string());
-                    } else {
-                        invalid = true;
+                    index += 1;
+                    let Some(value) = args.get(index) else {
+                        return self.respond_html(ctx, &hk_security(lang, "owneradd_usage")).await;
+                    };
+                    if matches!(
+                        *value,
+                        "-f" | "--force" | "-n" | "--nonick" | "-p" | "--prefix"
+                    ) {
+                        return self.respond_html(ctx, &hk_security(lang, "owneradd_usage")).await;
+                    }
+                    if !prefixes.iter().any(|item| item == value) {
+                        prefixes.push((*value).to_string());
                     }
                 }
+                other => targets.push(other.to_string()),
             }
+            index += 1;
         }
-        if invalid {
+        if targets.len() > 1 {
+            return self.respond_html(ctx, &hk_security(lang, "owneradd_usage")).await;
+        }
+        let target_raw = targets.first().map(String::as_str);
+        let user = match resolve_user_target(ctx, target_raw).await {
+            Ok(user) => user,
+            Err(err) => return self.target_error(ctx, err).await,
+        };
+        if user.id == ctx.account.id {
+            return self.respond_html(ctx, &hk_security(lang, "self")).await;
+        }
+        let allow_long = ctx.account.allow_nonstandard_prefixes();
+        if prefixes.iter().any(|prefix| {
+            prefix.is_empty()
+                || prefix == "s"
+                || prefix.chars().any(char::is_whitespace)
+                || (prefix.chars().count() != 1 && !allow_long)
+        }) {
             return self
-                .warn(ctx, "security.owners_usage", &[("prefix", &ctx.account.prefix())])
+                .respond_html(ctx, &hk_security(lang, "owner_prefix_invalid"))
                 .await;
         }
-        let Some(target_raw) = target_raw else {
-            return self
-                .warn(ctx, "security.owners_usage", &[("prefix", &ctx.account.prefix())])
-                .await;
-        };
-        let Some(target) = resolve_user_id(ctx, &target_raw).await else {
-            let text = tf(lang, "security.target_not_found", &[("target", &target_raw)]);
-            return self.reply(ctx, false, "security.owners_title", text).await;
-        };
-        if target == ctx.account.id {
-            let text = t(lang, "security.owner_self");
-            return self.reply(ctx, true, "security.owners_title", text).await;
+        if ctx.account.owners_list().contains(&user.id) {
+            let html = apply_template(
+                &hk_security(lang, "owner_exists"),
+                &[
+                    ("0", &user.id.to_string()),
+                    ("1", &escape_html(&user.display_name())),
+                    ("prefix", &ctx.account.prefix()),
+                ],
+            );
+            return self.respond_html(ctx, &html).await;
         }
-
-        let add = ctx.command == "owneradd";
-        let changed = {
-            let mut store = ctx
-                .account
-                .store
-                .lock()
-                .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            let mut owners: Vec<i64> = store.get("security.owners").unwrap_or_default();
-            let changed = if add {
-                if owners.contains(&target) {
-                    false
-                } else {
-                    owners.push(target);
-                    true
-                }
-            } else if owners.contains(&target) {
-                owners.retain(|id| *id != target);
-                true
-            } else {
-                false
-            };
-            store.set("security.owners", &owners)?;
-            if add && enable_nonick {
-                let mut nonick: Vec<i64> = store.get("settings.nonick_users").unwrap_or_default();
-                if !nonick.contains(&target) {
-                    nonick.push(target);
-                    store.set("settings.nonick_users", &nonick)?;
-                }
+        let name = user.display_name();
+        if !force {
+            let mut warning = fill_s(
+                &hk_security(lang, "warning"),
+                &[&user.id.to_string(), &escape_html(&name), "owner"],
+            );
+            if !prefixes.is_empty() {
+                warning.push_str("<br><br>");
+                warning.push_str(&fill_s(
+                    &hk_security(lang, "owner_prefix"),
+                    &[&escape_html(&format_prefixes(&prefixes))],
+                ));
             }
-            store.save()?;
-            changed
-        };
+            let token = crate::inline_panel::new_token("c");
+            ctx.account.register_callback(
+                token.clone(),
+                json!({
+                    "act": "owner_add",
+                    "target": user.id,
+                    "name": name,
+                    "nonick": nonick,
+                    "prefixes": prefixes,
+                }),
+            );
+            let html = format!(
+                "<p>{warning}</p>\n{}\n",
+                rich_button_row(&[
+                    (hk_security(lang, "cancel"), format!("c:{token}:cancel")),
+                    (hk_security(lang, "confirm"), format!("c:{token}:ok")),
+                ])
+            );
+            let title = hk_security(lang, "name");
+            if crate::inline_panel::send_article(
+                &ctx.account,
+                ctx.peer,
+                ctx.chat_id,
+                &title,
+                "SheoUB",
+                html,
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(());
+            }
+            let _ = ctx.account.take_callback(&token);
+            let manual = format!(
+                "{warning}<br><br>{}",
+                hk_security(lang, "owneradd_usage")
+            );
+            return self.respond_html(ctx, &manual).await;
+        }
+        add_owner(ctx.account.as_ref(), user.id, &name, nonick, &prefixes)?;
+        let body = owner_added_body(ctx.account.as_ref(), user.id, &name, &prefixes);
+        if nonick {
+            let nn = fill_s(
+                &hk_security(lang, "user_nn"),
+                &[&user.id.to_string(), &escape_html(&name)],
+            );
+            let html = format!("<p>{body}</p>\n<p>{nn}</p>\n");
+            return self.respond_html(ctx, &html).await;
+        }
+        let mut html = format!(
+            "<p>{body}</p>\n<p>{}</p>\n",
+            hk_security(lang, "suggest_nonick")
+        );
+        let token = crate::inline_panel::new_token("c");
+        ctx.account.register_callback(
+            token.clone(),
+            json!({ "act": "nonick_prompt", "target": user.id, "name": name, "base_html": body }),
+        );
+        html.push_str(&rich_button_row(&[
+            (
+                hk_security(lang, "nonick_skip_btn"),
+                format!("c:{token}:skip"),
+            ),
+            (
+                hk_security(lang, "enable_nonick_btn"),
+                format!("c:{token}:nn"),
+            ),
+        ]));
+        html.push('\n');
+        let title = hk_security(lang, "name");
+        if crate::inline_panel::send_article(
+            &ctx.account,
+            ctx.peer,
+            ctx.chat_id,
+            &title,
+            "SheoUB",
+            html.clone(),
+        )
+        .await
+        .is_err()
+        {
+            let _ = ctx.account.take_callback(&token);
+            return self.respond_html(ctx, &html_without_buttons(&html)).await;
+        }
+        Ok(())
+    }
 
-        let key = match (add, changed) {
-            (true, true) => "security.owner_added",
-            (true, false) => "security.owner_already",
-            (false, true) => "security.owner_removed",
-            (false, false) => "security.owner_not_found",
+    async fn owner_remove(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let lang = ctx.lang;
+        let raw = ctx.first_arg().map(str::to_string);
+        let user = match resolve_user_target(ctx, raw.as_deref()).await {
+            Ok(user) => user,
+            Err(err) => return self.target_error(ctx, err).await,
         };
-        let text = tf(lang, key, &[("id", &target.to_string())]);
-        self.reply(ctx, true, "security.owners_title", text).await
+        if user.id == ctx.account.id {
+            return self.respond_html(ctx, &hk_security(lang, "self")).await;
+        }
+        let name = user.display_name();
+        if !ctx.account.owners_list().contains(&user.id) {
+            let html = fill_s(
+                &hk_security(lang, "not_owner"),
+                &[&user.id.to_string(), &escape_html(&name)],
+            );
+            return self.respond_html(ctx, &html).await;
+        }
+        remove_owner(ctx.account.as_ref(), user.id)?;
+        let html = fill_s(
+            &hk_security(lang, "owner_removed"),
+            &[&user.id.to_string(), &escape_html(&name)],
+        );
+        self.respond_html(ctx, &html).await
     }
 
     async fn new_sgroup(&self, ctx: &CommandContext) -> anyhow::Result<()> {
@@ -381,24 +532,29 @@ impl SecurityModule {
     async fn sgroup_user(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let args = ctx.arg_list();
-        if args.len() != 2 {
-            let text = tf(
-                lang,
-                "security.sgroup_user_usage",
-                &[("prefix", &ctx.account.prefix())],
+        let has_target = args.len() >= 2 || (args.len() == 1 && ctx.reply_to.is_some());
+        if args.is_empty() || args.len() > 2 || !has_target {
+            let usage = apply_template(
+                &hk_security(lang, "sgroup_user_usage"),
+                &[("prefix", &ctx.account.prefix()), ("cmd", ctx.command)],
             );
-            return self.reply(ctx, false, "security.sgroup_title", text).await;
+            return self.respond_html(ctx, &usage).await;
         }
         let name = args[0].to_lowercase();
         let groups = load_sgroups(&store_of(ctx)?);
         if !groups.contains_key(&name) {
-            let text = tf(lang, "security.sgroup_not_found", &[("name", &name)]);
-            return self.reply(ctx, false, "security.sgroup_title", text).await;
+            let text = apply_template(
+                &hk_security(lang, "sgroup_not_found"),
+                &[("name", &escape_html(&name)), ("prefix", &ctx.account.prefix())],
+            );
+            return self.respond_html(ctx, &text).await;
         }
-        let Some(user_id) = resolve_user_id(ctx, args[1]).await else {
-            let text = tf(lang, "security.target_not_found", &[("target", args[1])]);
-            return self.reply(ctx, false, "security.sgroup_title", text).await;
+        let user = match resolve_user_target(ctx, args.get(1).copied()).await {
+            Ok(user) => user,
+            Err(err) => return self.target_error(ctx, err).await,
         };
+        let user_id = user.id;
+        let display = escape_html(&user.display_name());
         let add = ctx.command == "sgroupadd";
         let changed = {
             let mut store = ctx
@@ -430,17 +586,13 @@ impl SecurityModule {
             changed
         };
         let key = match (add, changed) {
-            (true, true) => "security.sgroup_user_added",
-            (true, false) => "security.sgroup_user_already",
-            (false, true) => "security.sgroup_user_removed",
-            (false, false) => "security.sgroup_user_not_member",
+            (true, true) => "user_added_to_sgroup",
+            (true, false) => "user_already_in_sgroup",
+            (false, true) => "user_removed_from_sgroup",
+            (false, false) => "user_not_in_sgroup",
         };
-        let text = tf(
-            lang,
-            key,
-            &[("user", &user_id.to_string()), ("name", &name)],
-        );
-        self.reply(ctx, changed || !add, "security.sgroup_title", text).await
+        let html = fill_s(&hk_security(lang, key), &[&display, &escape_html(&name)]);
+        self.respond_html(ctx, &html).await
     }
 
     async fn tsec(&self, ctx: &CommandContext) -> anyhow::Result<()> {
@@ -452,20 +604,31 @@ impl SecurityModule {
         match args[0] {
             "user" => {
                 let rest = &args[1..];
-                if rest.is_empty() {
+                let first_is_target = rest
+                    .first()
+                    .map(|token| token.parse::<i64>().is_ok() || token.starts_with('@'))
+                    .unwrap_or(false);
+                let (target_arg, rule_tokens): (Option<&str>, &[&str]) = if first_is_target {
+                    (rest.first().copied(), &rest[1..])
+                } else if ctx.is_private || ctx.reply_to.is_some() {
+                    (None, rest)
+                } else {
                     return self.warn(ctx, "security.no_target", &[]).await;
-                }
-                let is_target = rest[0].parse::<i64>().is_ok() || rest[0].starts_with('@');
-                if !is_target || rest.len() < 2 {
-                    return self.warn(ctx, "security.no_target", &[]).await;
-                }
-                let Some(target) = resolve_user_id(ctx, rest[0]).await else {
-                    return self.warn(ctx, "security.target_not_found", &[("target", rest[0])]).await;
                 };
+                let user = match resolve_user_target(ctx, target_arg).await {
+                    Ok(user) => user,
+                    Err(err) => return self.target_error(ctx, err).await,
+                };
+                let target = user.id;
                 if target == ctx.account.id || ctx.account.owners_list().contains(&target) {
-                    return self.warn(ctx, "security.owner_target", &[]).await;
+                    return self.respond_html(ctx, &hk_security(lang, "owner_target")).await;
                 }
-                let (duration, rules) = match parse_rules(ctx, &rest[1..]) {
+                if rule_tokens.is_empty() {
+                    return self
+                        .respond_html(ctx, &hk_security(lang, "no_rule"))
+                        .await;
+                }
+                let (duration, rules) = match parse_rules(ctx, rule_tokens) {
                     Ok(parsed) => parsed,
                     Err(ArgError::BadTime(token)) => {
                         return self.warn(ctx, "security.invalid_time", &[("time", &token)]).await;
@@ -675,14 +838,26 @@ impl SecurityModule {
         }
         match args[0] {
             "user" => {
-                if args.len() < 3 {
+                let first_is_target = args
+                    .get(1)
+                    .map(|token| token.parse::<i64>().is_ok() || token.starts_with('@'))
+                    .unwrap_or(false);
+                let (target_arg, rule_arg): (Option<&str>, Option<&str>) = if first_is_target {
+                    (args.get(1).copied(), args.get(2).copied())
+                } else if args.len() >= 2 && (ctx.reply_to.is_some() || ctx.is_private) {
+                    (None, args.get(1).copied())
+                } else {
                     return self.warn(ctx, "security.tsec_usage_rm", &[]).await;
-                }
-                let Some(target) = resolve_user_id(ctx, args[1]).await else {
-                    return self.warn(ctx, "security.target_not_found", &[("target", args[1])]).await;
                 };
-                let Some(rule) = resolve_rule(ctx, args[2]) else {
-                    return self.warn(ctx, "security.rule_not_found", &[("rule", args[2])]).await;
+                let Some(rule_arg) = rule_arg else {
+                    return self.warn(ctx, "security.tsec_usage_rm", &[]).await;
+                };
+                let target = match resolve_user_target(ctx, target_arg).await {
+                    Ok(user) => user.id,
+                    Err(err) => return self.target_error(ctx, err).await,
+                };
+                let Some(rule) = resolve_rule(ctx, rule_arg) else {
+                    return self.warn(ctx, "security.rule_not_found", &[("rule", rule_arg)]).await;
                 };
                 let removed = {
                     let mut store = ctx
@@ -712,7 +887,7 @@ impl SecurityModule {
                     );
                     self.reply(ctx, true, "security.tsec_title", text).await
                 } else {
-                    self.warn(ctx, "security.rule_not_found", &[("rule", args[2])]).await
+                    self.warn(ctx, "security.rule_not_found", &[("rule", rule_arg)]).await
                 }
             }
             "sgroup" => {
@@ -810,11 +985,16 @@ impl SecurityModule {
         }
         match args[0] {
             "user" => {
-                if args.len() < 2 {
+                let target_arg = if args.len() >= 2 {
+                    Some(args[1])
+                } else if ctx.reply_to.is_some() || ctx.is_private {
+                    None
+                } else {
                     return self.warn(ctx, "security.no_target", &[]).await;
-                }
-                let Some(target) = resolve_user_id(ctx, args[1]).await else {
-                    return self.warn(ctx, "security.target_not_found", &[("target", args[1])]).await;
+                };
+                let target = match resolve_user_target(ctx, target_arg).await {
+                    Ok(user) => user.id,
+                    Err(err) => return self.target_error(ctx, err).await,
                 };
                 let removed = {
                     let mut store = ctx
@@ -1063,17 +1243,15 @@ impl SecurityModule {
                 .p(tf(lang, "security.usage", &[("prefix", &ctx.account.prefix())]));
             return ctx.reply_page(page).await;
         }
-        let Some(raw_id) = args.get(1) else {
-            let page = Page::new()
-                .h2(format!("{} {}", theme.icons.warn, t(lang, "security.title")))
-                .p(tf(lang, "security.usage", &[("prefix", &ctx.account.prefix())]));
-            return ctx.reply_page(page).await;
-        };
-        let Ok(target) = raw_id.parse::<i64>() else {
-            let page = Page::new()
-                .h2(format!("{} {}", theme.icons.err, t(lang, "security.title")))
-                .p(t(lang, "security.invalid_id"));
-            return ctx.reply_page(page).await;
+        let raw_id = args.get(1).map(|value| value.to_string());
+        let target = match resolve_user_target(ctx, raw_id.as_deref()).await {
+            Ok(user) => user.id,
+            Err(_) => {
+                let page = Page::new()
+                    .h2(format!("{} {}", theme.icons.err, t(lang, "security.title")))
+                    .p(t(lang, "security.invalid_id"));
+                return ctx.reply_page(page).await;
+            }
         };
         if target == ctx.account.id {
             let page = Page::new()
@@ -1156,6 +1334,280 @@ fn format_rule(lang: sheo_core::Lang, rule: &Rule) -> String {
 }
 
 /// Resolves a numeric id or an `@username` into a user id.
+fn hk_security(lang: Lang, key: &str) -> String {
+    t(lang, &format!("hk.heroku_security.{key}"))
+}
+
+fn fill_s(template: &str, args: &[&str]) -> String {
+    fill_placeholders(template, args)
+}
+
+fn format_prefixes(prefixes: &[String]) -> String {
+    if prefixes.len() == 1 {
+        prefixes[0].clone()
+    } else {
+        format!("[{}]", prefixes.join(", "))
+    }
+}
+
+fn html_without_buttons(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<tg-button-row") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        if let Some(end) = after.find("</tg-button-row>") {
+            rest = &after[end + "</tg-button-row>".len()..];
+        } else {
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+fn add_nonick(account: &AccountRuntime, target: i64) -> anyhow::Result<()> {
+    let mut store = account
+        .store
+        .lock()
+        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+    let mut list: Vec<i64> = store.get("settings.nonick_users").unwrap_or_default();
+    if !list.contains(&target) {
+        list.push(target);
+        store.set("settings.nonick_users", &list)?;
+        store.save()?;
+    }
+    Ok(())
+}
+
+fn add_owner(
+    account: &AccountRuntime,
+    target: i64,
+    name: &str,
+    nonick: bool,
+    prefixes: &[String],
+) -> anyhow::Result<()> {
+    let mut store = account
+        .store
+        .lock()
+        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+    let mut owners: Vec<i64> = store.get("security.owners").unwrap_or_default();
+    if !owners.contains(&target) {
+        owners.push(target);
+        store.set("security.owners", &owners)?;
+    }
+    let mut meta: HashMap<String, String> = store.get("security.owners_meta").unwrap_or_default();
+    meta.insert(target.to_string(), name.to_string());
+    store.set("security.owners_meta", &meta)?;
+    if !prefixes.is_empty() {
+        let mut personal: HashMap<String, Vec<String>> = store
+            .get("settings.command_prefixes")
+            .unwrap_or_default();
+        personal.insert(target.to_string(), prefixes.to_vec());
+        store.set("settings.command_prefixes", &personal)?;
+    }
+    if nonick {
+        let mut list: Vec<i64> = store.get("settings.nonick_users").unwrap_or_default();
+        if !list.contains(&target) {
+            list.push(target);
+            store.set("settings.nonick_users", &list)?;
+        }
+    }
+    store.save()?;
+    Ok(())
+}
+
+fn remove_owner(account: &AccountRuntime, target: i64) -> anyhow::Result<()> {
+    let mut store = account
+        .store
+        .lock()
+        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+    let mut owners: Vec<i64> = store.get("security.owners").unwrap_or_default();
+    owners.retain(|id| *id != target);
+    store.set("security.owners", &owners)?;
+    let mut meta: HashMap<String, String> = store.get("security.owners_meta").unwrap_or_default();
+    meta.remove(&target.to_string());
+    store.set("security.owners_meta", &meta)?;
+    let mut personal: HashMap<String, Vec<String>> = store
+        .get("settings.command_prefixes")
+        .unwrap_or_default();
+    personal.remove(&target.to_string());
+    store.set("settings.command_prefixes", &personal)?;
+    store.save()?;
+    Ok(())
+}
+
+fn owner_added_body(account: &AccountRuntime, target: i64, name: &str, prefixes: &[String]) -> String {
+    let lang = account.lang();
+    let mut body = fill_s(
+        &hk_security(lang, "owner_added"),
+        &[&target.to_string(), &escape_html(name)],
+    );
+    if !prefixes.is_empty() {
+        body.push_str("<br><br>");
+        body.push_str(&fill_s(
+            &hk_security(lang, "owner_prefix"),
+            &[&escape_html(&format_prefixes(prefixes))],
+        ));
+    }
+    body
+}
+
+async fn edit_article(
+    api: &BotApi,
+    inline_message_id: Option<&str>,
+    chat_id: Option<i64>,
+    message_id: Option<i64>,
+    html: &str,
+) -> anyhow::Result<()> {
+    if let Some(inline_message_id) = inline_message_id {
+        api.edit_rich_inline_message(inline_message_id, html).await?;
+    } else if let (Some(chat_id), Some(message_id)) = (chat_id, message_id) {
+        api.edit_rich_message(chat_id, message_id, html).await?;
+    } else {
+        anyhow::bail!("callback query has no editable message");
+    }
+    Ok(())
+}
+
+/// Handles confirmation / nonick prompt callbacks (`c:<token>:<action>`).
+pub async fn handle_callback(
+    account: &Arc<AccountRuntime>,
+    api: &Arc<BotApi>,
+    cb_id: &str,
+    data: &str,
+    inline_message_id: Option<&str>,
+    chat_id: Option<i64>,
+    message_id: Option<i64>,
+) -> anyhow::Result<()> {
+    let parts: Vec<&str> = data.splitn(3, ':').collect();
+    if parts.len() != 3 || parts[0] != "c" {
+        api.answer_callback(cb_id, "", false).await;
+        return Ok(());
+    }
+    let token = parts[1];
+    let action = parts[2];
+    let Some(payload) = account.take_callback(token) else {
+        api.answer_callback(cb_id, "", false).await;
+        return Ok(());
+    };
+    let lang = account.lang();
+    let act = payload.get("act").and_then(Value::as_str).unwrap_or("");
+    match (act, action) {
+        ("owner_add", "cancel") => {
+            let html = format!("<p>{}</p>", hk_security(lang, "cancel"));
+            edit_article(api, inline_message_id, chat_id, message_id, &html).await?;
+            api.answer_callback(cb_id, "", false).await;
+        }
+        ("owner_add", "ok") => {
+            let target = payload.get("target").and_then(Value::as_i64).unwrap_or(0);
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let nonick = payload
+                .get("nonick")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let prefixes: Vec<String> = payload
+                .get("prefixes")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .unwrap_or_default();
+            if target == 0 {
+                api.answer_callback(cb_id, "", false).await;
+                return Ok(());
+            }
+            if account.owners_list().contains(&target) {
+                let html = apply_template(
+                    &hk_security(lang, "owner_exists"),
+                    &[
+                        ("0", &target.to_string()),
+                        ("1", &escape_html(&name)),
+                        ("prefix", &account.prefix()),
+                    ],
+                );
+                edit_article(
+                    api,
+                    inline_message_id,
+                    chat_id,
+                    message_id,
+                    &format!("<p>{html}</p>"),
+                )
+                .await?;
+                api.answer_callback(cb_id, "", false).await;
+                return Ok(());
+            }
+            add_owner(account, target, &name, nonick, &prefixes)?;
+            let body = owner_added_body(account, target, &name, &prefixes);
+            let html = if nonick {
+                let nn = fill_s(
+                    &hk_security(lang, "user_nn"),
+                    &[&target.to_string(), &escape_html(&name)],
+                );
+                format!("<p>{body}</p>\n<p>{nn}</p>\n")
+            } else {
+                let mut text = format!(
+                    "<p>{body}</p>\n<p>{}</p>\n",
+                    hk_security(lang, "suggest_nonick")
+                );
+                let new_token = crate::inline_panel::new_token("c");
+                account.register_callback(
+                    new_token.clone(),
+                    json!({
+                        "act": "nonick_prompt",
+                        "target": target,
+                        "name": name,
+                        "base_html": body,
+                    }),
+                );
+                text.push_str(&rich_button_row(&[
+                    (
+                        hk_security(lang, "nonick_skip_btn"),
+                        format!("c:{new_token}:skip"),
+                    ),
+                    (
+                        hk_security(lang, "enable_nonick_btn"),
+                        format!("c:{new_token}:nn"),
+                    ),
+                ]));
+                text.push('\n');
+                text
+            };
+            edit_article(api, inline_message_id, chat_id, message_id, &html).await?;
+            api.answer_callback(cb_id, "", false).await;
+        }
+        ("nonick_prompt", "skip") => {
+            let base = payload.get("base_html").and_then(Value::as_str).unwrap_or("");
+            let html = format!("<p>{base}</p>");
+            edit_article(api, inline_message_id, chat_id, message_id, &html).await?;
+            api.answer_callback(cb_id, "", false).await;
+        }
+        ("nonick_prompt", "nn") => {
+            let target = payload.get("target").and_then(Value::as_i64).unwrap_or(0);
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if target != 0 {
+                add_nonick(account, target)?;
+            }
+            let nn = fill_s(
+                &hk_security(lang, "user_nn"),
+                &[&target.to_string(), &escape_html(&name)],
+            );
+            let html = format!("<p>{nn}</p>");
+            edit_article(api, inline_message_id, chat_id, message_id, &html).await?;
+            api.answer_callback(cb_id, "", false).await;
+        }
+        _ => {
+            api.answer_callback(cb_id, "", false).await;
+        }
+    }
+    Ok(())
+}
+
 async fn resolve_user_id(ctx: &CommandContext, raw: &str) -> Option<i64> {
     let cleaned = raw.trim();
     if let Ok(id) = cleaned.parse::<i64>() {

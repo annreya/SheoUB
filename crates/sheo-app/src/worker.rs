@@ -144,7 +144,12 @@ async fn handle_new_message(
         }
     }
 
-    let prefixes = account.prefixes();
+    let sender_for_prefix = if outgoing {
+        owner_id
+    } else {
+        sheo_tl::sender_user_id(message).unwrap_or(owner_id)
+    };
+    let prefixes = account.prefixes_for(sender_for_prefix);
     let Some((matched_prefix, switched_layout)) = match_prefix(&original_text, &prefixes) else {
         tracing::debug!("no prefix match for message text {original_text:?}");
         return Ok(());
