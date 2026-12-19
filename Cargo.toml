@@ -23,7 +23,7 @@ sheo-ui = { path = "crates/sheo-ui" }
 sheo-app = { path = "crates/sheo-app" }
 sheo-plugins = { path = "crates/sheo-plugins" }
 
-grammers-client = { git = "https://codeberg.org/Lonami/grammers", package = "grammers-client" }
+grammers-client = { git = "https://codeberg.org/Lonami/grammers", package = "grammers-client", features = ["proxy"] }
 grammers-session = { git = "https://codeberg.org/Lonami/grammers", package = "grammers-session" }
 grammers-tl-types = { git = "https://codeberg.org/Lonami/grammers", package = "grammers-tl-types" }
 
@@ -47,5 +47,6 @@ opt-level = "s"
 lto = "thin"
 strip = true
 codegen-units = 1
+
 
 

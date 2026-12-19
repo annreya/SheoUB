@@ -64,12 +64,20 @@ pub struct AccountClient {
 impl AccountClient {
     /// Opens a SQLite session file and starts the sender pool.
     /// Returns the client together with the receiver of raw updates.
+    ///
+    /// `proxy_url` is an optional SOCKS5 proxy (`socks5://host:port`).
     pub async fn open(
         session_path: &Path,
         api_id: i32,
+        proxy_url: Option<&str>,
     ) -> anyhow::Result<(Self, mpsc::Receiver<UpdatesLike>)> {
         let session = Arc::new(SqliteSession::open(session_path).await?);
-        let SenderPool { runner, handle, updates } = SenderPool::new(Arc::clone(&session), api_id);
+        let mut params = grammers_client::sender::ConnectionParams::default();
+        if let Some(url) = proxy_url.map(str::trim).filter(|url| !url.is_empty()) {
+            params.proxy_url = Some(url.to_string());
+        }
+        let SenderPool { runner, handle, updates } =
+            SenderPool::with_configuration(Arc::clone(&session), api_id, params);
         let client = Client::new(handle.clone());
         tokio::spawn(async move {
             runner.run().await;
@@ -250,10 +258,22 @@ pub enum SubmitCodeOutcome {
     PasswordRequired(PasswordToken),
 }
 
-/// Decodes a Telethon `StringSession` (`"1" + base64url(dc_id + 256-byte auth key)`).
+/// Parsed Telethon `StringSession`.
+#[derive(Clone, Debug)]
+pub struct StringSessionData {
+    pub dc_id: i32,
+    /// Server IPv4 address stored in the session (IPv4 sessions only).
+    pub ipv4: Option<std::net::Ipv4Addr>,
+    pub port: Option<u16>,
+    pub auth_key: [u8; 256],
+}
+
+/// Decodes a Telethon `StringSession`.
 ///
-/// The same format is used by many Python userbots to store an already authorized session.
-pub fn decode_string_session(input: &str) -> anyhow::Result<(i32, [u8; 256])> {
+/// Format (version `1` + base64url): `dc_id: u8`, `ip: 4 or 16 bytes`, `port: u16 BE`,
+/// `auth_key: 256 bytes`. The same format is used by many Python userbots to store
+/// an already authorized session.
+pub fn decode_string_session(input: &str) -> anyhow::Result<StringSessionData> {
     use base64::Engine;
     let raw = input.trim();
     let body = raw
@@ -263,16 +283,34 @@ pub fn decode_string_session(input: &str) -> anyhow::Result<(i32, [u8; 256])> {
     let data = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(cleaned.as_bytes())
         .map_err(|err| anyhow::anyhow!("session string is not valid base64: {err}"))?;
-    if data.len() < 257 {
+    if data.len() < 7 {
         anyhow::bail!("session string is too short: {} bytes", data.len());
     }
     let dc_id = data[0] as i32;
     if !(1..=5).contains(&dc_id) {
         anyhow::bail!("unsupported datacenter id {dc_id}");
     }
+
+    let (ipv4, port, key_slice) = match data.len() {
+        // 1 (dc) + 4 (IPv4) + 2 (port) + 256 (auth key)
+        263 => {
+            let ip = std::net::Ipv4Addr::new(data[1], data[2], data[3], data[4]);
+            let port = u16::from_be_bytes([data[5], data[6]]);
+            (Some(ip), Some(port), &data[7..263])
+        }
+        // 1 (dc) + 16 (IPv6) + 2 (port) + 256 (auth key)
+        275 => (None, u16::from_be_bytes([data[17], data[18]]).into(), &data[19..275]),
+        other => anyhow::bail!("unexpected session string length: {other} bytes"),
+    };
+
     let mut auth_key = [0u8; 256];
-    auth_key.copy_from_slice(&data[1..257]);
-    Ok((dc_id, auth_key))
+    auth_key.copy_from_slice(key_slice);
+    Ok(StringSessionData {
+        dc_id,
+        ipv4,
+        port: port.and_then(|p| if p == 0 { None } else { Some(p) }),
+        auth_key,
+    })
 }
 
 /// Imports a Telethon `StringSession` into a grammers SQLite session file.
@@ -281,7 +319,8 @@ pub fn decode_string_session(input: &str) -> anyhow::Result<(i32, [u8; 256])> {
 pub async fn import_string_session(session_string: &str, target_path: &Path) -> anyhow::Result<i32> {
     use grammers_session::Session as _;
 
-    let (dc_id, auth_key) = decode_string_session(session_string)?;
+    let parsed = decode_string_session(session_string)?;
+    let dc_id = parsed.dc_id;
     if let Some(parent) = target_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -295,7 +334,11 @@ pub async fn import_string_session(session_string: &str, target_path: &Path) -> 
         .get(&dc_id)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("unknown datacenter {dc_id}"))?;
-    option.auth_key = Some(auth_key);
+    if let Some(ipv4) = parsed.ipv4 {
+        let port = parsed.port.unwrap_or(option.ipv4.port());
+        option.ipv4 = std::net::SocketAddrV4::new(ipv4, port);
+    }
+    option.auth_key = Some(parsed.auth_key);
 
     session
         .set_home_dc_id(dc_id)
@@ -451,10 +494,12 @@ pub fn log_login_ok(user: &TlUser) {
 mod tests {
     use super::*;
 
-    fn make_string_session(dc_id: u8, key: &[u8; 256]) -> String {
+    fn make_string_session(dc_id: u8, ip: [u8; 4], port: u16, key: &[u8; 256]) -> String {
         use base64::Engine;
-        let mut bytes = Vec::with_capacity(257);
+        let mut bytes = Vec::with_capacity(263);
         bytes.push(dc_id);
+        bytes.extend_from_slice(&ip);
+        bytes.extend_from_slice(&port.to_be_bytes());
         bytes.extend_from_slice(key);
         format!(
             "1{}",
@@ -465,10 +510,12 @@ mod tests {
     #[test]
     fn decodes_telethon_string_session() {
         let key = [7u8; 256];
-        let session = make_string_session(5, &key);
-        let (dc_id, decoded) = decode_string_session(&session).unwrap();
-        assert_eq!(dc_id, 5);
-        assert_eq!(decoded, key);
+        let session = make_string_session(5, [91, 108, 56, 121], 443, &key);
+        let parsed = decode_string_session(&session).unwrap();
+        assert_eq!(parsed.dc_id, 5);
+        assert_eq!(parsed.auth_key, key);
+        assert_eq!(parsed.ipv4, Some(std::net::Ipv4Addr::new(91, 108, 56, 121)));
+        assert_eq!(parsed.port, Some(443));
     }
 
     #[test]
@@ -476,8 +523,9 @@ mod tests {
         assert!(decode_string_session("2abcdef").is_err());
         assert!(decode_string_session("1short").is_err());
         let key = [1u8; 256];
-        let bad_dc = make_string_session(9, &key);
+        let bad_dc = make_string_session(9, [1, 2, 3, 4], 443, &key);
         assert!(decode_string_session(&bad_dc).is_err());
+        assert!(decode_string_session(&make_string_session(5, [1, 2, 3, 4], 443, &key)[..30]).is_err());
     }
 
     #[tokio::test]
@@ -491,7 +539,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("imported.session");
         let key = [42u8; 256];
-        let session = make_string_session(5, &key);
+        let session = make_string_session(5, [91, 108, 56, 121], 443, &key);
         let dc_id = import_string_session(&session, &path).await.unwrap();
         assert_eq!(dc_id, 5);
 
@@ -499,6 +547,7 @@ mod tests {
         assert_eq!(opened.home_dc_id().unwrap(), 5);
         let option = opened.dc_option(5).unwrap().unwrap();
         assert_eq!(option.auth_key, Some(key));
+        assert_eq!(option.ipv4.port(), 443);
         drop(opened);
         let _ = std::fs::remove_dir_all(&dir);
     }

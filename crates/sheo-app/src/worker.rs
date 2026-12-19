@@ -17,11 +17,13 @@ pub async fn run_account(
     registry: Arc<Registry>,
     account_id: i64,
 ) -> anyhow::Result<()> {
-    let api_id = {
+    let (api_id, proxy_url) = {
         let cfg = config.read().map_err(|_| anyhow::anyhow!("config lock poisoned"))?;
-        cfg.credentials()
+        let api_id = cfg
+            .credentials()
             .map_err(|err| anyhow::anyhow!(err.to_string()))?
-            .0
+            .0;
+        (api_id, cfg.proxy_url.clone())
     };
 
     let session_path = paths.session(account_id);
@@ -29,7 +31,7 @@ pub async fn run_account(
         anyhow::bail!("session for account {account_id} not found: {}", session_path.display());
     }
 
-    let (tg, updates) = AccountClient::open(&session_path, api_id).await?;
+    let (tg, updates) = AccountClient::open(&session_path, api_id, proxy_url.as_deref()).await?;
     if !tg.is_authorized().await? {
         anyhow::bail!("account {account_id} is not authorized; run `sheo login` again");
     }

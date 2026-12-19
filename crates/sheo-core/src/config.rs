@@ -15,6 +15,8 @@ pub struct Config {
     pub inline_bot: InlineBotConfig,
     pub plugins: PluginConfig,
     pub theme: ThemeConfig,
+    /// Optional SOCKS5 proxy URL, e.g. `socks5://127.0.0.1:1080`.
+    pub proxy_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,6 +72,7 @@ impl Default for Config {
             inline_bot: InlineBotConfig::default(),
             plugins: PluginConfig::default(),
             theme: ThemeConfig::default(),
+            proxy_url: None,
         }
     }
 }
@@ -130,6 +133,14 @@ impl Config {
             let v = v.trim().to_string();
             if !v.is_empty() {
                 self.inline_bot.token = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("SHEO_PROXY_URL") {
+            let v = v.trim().to_string();
+            if v.is_empty() {
+                self.proxy_url = None;
+            } else {
+                self.proxy_url = Some(v);
             }
         }
     }

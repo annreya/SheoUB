@@ -177,8 +177,16 @@ fn place_session_files(source: &Path, target: &Path) -> anyhow::Result<()> {
 fn cleanup_files(base: &Path) {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let path = PathBuf::from(format!("{}{}", base.display(), suffix));
-        if path.exists() {
-            let _ = std::fs::remove_file(path);
+        // The SQLite connection may still be closing after `quit()`, retry briefly.
+        for _ in 0..5 {
+            if !path.exists() {
+                break;
+            }
+            let _ = std::fs::remove_file(&path);
+            if !path.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
         }
     }
 }
@@ -214,7 +222,7 @@ async fn cmd_login(paths: &AppPaths, config: &Config, phone: Option<String>) -> 
     let pending = paths
         .root
         .join(format!("pending-{}.session", random_token(6)));
-    let (tg, _updates) = AccountClient::open(&pending, api_id).await?;
+    let (tg, _updates) = AccountClient::open(&pending, api_id, config.proxy_url.as_deref()).await?;
 
     println!("Отправляю код подтверждения на {phone}...");
     let token = match tg.request_code(&phone, &api_hash).await {
@@ -291,14 +299,22 @@ async fn cmd_import_session(
         .root
         .join(format!("import-{}.session", random_token(6)));
 
+    let proxy_url = config.proxy_url.clone();
     let imported: anyhow::Result<sheo_tl::TlUser> = async {
         let dc_id = sheo_tl::import_string_session(&session_text, &temp).await?;
         println!("Сессия разобрана (DC {dc_id}), подключаюсь к Telegram...");
 
-        let (tg, _updates) = AccountClient::open(&temp, api_id).await?;
-        if !tg.is_authorized().await? {
-            tg.quit();
-            bail!("сессия не авторизована или истекла");
+        let (tg, _updates) = AccountClient::open(&temp, api_id, proxy_url.as_deref()).await?;
+        match tg.is_authorized().await {
+            Ok(true) => {}
+            Ok(false) => {
+                tg.quit();
+                bail!("сессия не авторизована или истекла");
+            }
+            Err(err) => {
+                tg.quit();
+                bail!("ошибка проверки авторизации: {err}");
+            }
         }
         let user = tg.me().await?;
         println!(
@@ -317,6 +333,7 @@ async fn cmd_import_session(
     let user = match imported {
         Ok(user) => user,
         Err(err) => {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
             cleanup_files(&temp);
             return Err(err);
         }
@@ -507,7 +524,8 @@ async fn cmd_selftest(
         None => *ids.first().ok_or_else(|| anyhow::anyhow!("сохранённых аккаунтов нет"))?,
     };
 
-    let (tg, updates) = AccountClient::open(&paths.session(id), api_id).await?;
+    let proxy_url = config.proxy_url.clone();
+    let (tg, updates) = AccountClient::open(&paths.session(id), api_id, proxy_url.as_deref()).await?;
     if !tg.is_authorized().await? {
         tg.quit();
         bail!("аккаунт {id} не авторизован");

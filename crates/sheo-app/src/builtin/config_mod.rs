@@ -67,6 +67,10 @@ impl Module for ConfigModule {
                 ],
                 vec![t(lang, "config.brand"), cfg.theme.brand.clone()],
                 vec![
+                    t(lang, "config.proxy_url"),
+                    cfg.proxy_url.clone().unwrap_or_else(|| "—".to_string()),
+                ],
+                vec![
                     t(lang, "config.file"),
                     ctx.account.paths.config().display().to_string(),
                 ],
@@ -134,6 +138,17 @@ impl Module for ConfigModule {
                 "theme.brand" => {
                     cfg.theme.brand = value.clone();
                     Ok(())
+                }
+                "proxy_url" => {
+                    if value == "-" || value.eq_ignore_ascii_case("none") || value.eq_ignore_ascii_case("off") {
+                        cfg.proxy_url = None;
+                        Ok(())
+                    } else if value.starts_with("socks5://") {
+                        cfg.proxy_url = Some(value.clone());
+                        Ok(())
+                    } else {
+                        Err(t(lang, "config.bad_proxy"))
+                    }
                 }
                 _ => Err(t(lang, "config.bad_key")),
             };

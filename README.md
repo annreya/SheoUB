@@ -76,6 +76,7 @@ docker compose logs -f
 | `SHEO_LANG` | Язык интерфейса: `ru` или `en` |
 | `SHEO_LOG_LEVEL` | `error`, `warn`, `info`, `debug`, `trace` |
 | `SHEO_INLINE_BOT_TOKEN` | Токен инлайн-бота, если не хочешь автосоздание |
+| `SHEO_PROXY_URL` | SOCKS5-прокси для подключения к Telegram, например `socks5://127.0.0.1:1080` (также ключ `proxy_url` в `config.toml`) |
 
 ## Команды
 
