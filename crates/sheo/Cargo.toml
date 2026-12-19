@@ -1,0 +1,23 @@
+﻿[package]
+name = "sheo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SheoUB вЂ” a modular Telegram userbot written in Rust"
+
+[[bin]]
+name = "sheo"
+path = "src/main.rs"
+
+[dependencies]
+sheo-core.workspace = true
+sheo-tl.workspace = true
+sheo-ui.workspace = true
+sheo-app.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
+

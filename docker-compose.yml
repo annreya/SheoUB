@@ -1,0 +1,15 @@
+services:
+  sheo:
+    build: .
+    image: sheoub:latest
+    container_name: sheoub
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      SHEO_DATA_DIR: /data
+    volumes:
+      - ./data:/data
+      - ./plugins:/data/plugins
+    stdin_open: true
+    tty: true

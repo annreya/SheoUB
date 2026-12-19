@@ -1,0 +1,311 @@
+# SheoUB — English language pack (fallback: Russian)
+
+[common]
+enabled = "enabled"
+disabled = "disabled"
+
+[error]
+command_failed = "Command failed: {error}"
+
+[perm]
+owner = "owner"
+sudo = "sudo"
+everyone = "everyone"
+
+[help]
+title = "Help"
+intro = "Command prefix: {prefix}. Full list of modules and commands is below."
+not_found_title = "Command not found"
+not_found = "Command \"{name}\" was not found. Check the list in {prefix}help."
+module = "Module"
+permission = "Access"
+usage = "Usage"
+aliases = "Aliases"
+field = "Field"
+value = "Value"
+footer = "Details: {prefix}help <command>"
+
+[ping]
+uptime = "Uptime: {uptime}"
+
+[info]
+title = "Account and system information"
+version = "Version"
+account = "Account"
+username = "Username"
+language = "Language"
+prefix = "Prefix"
+modules = "Modules"
+commands = "Commands"
+uptime = "Uptime"
+platform = "Platform"
+field = "Field"
+value = "Value"
+
+[id]
+title = "Identifiers"
+private = "private chat"
+group = "group / channel"
+chat_id = "Chat ID"
+chat_type = "Chat type"
+sender_id = "Sender ID"
+message_id = "Message ID"
+reply_to = "Reply to"
+field = "Field"
+value = "Value"
+
+[settings]
+title = "Settings"
+intro = "Current account settings. Prefix: {prefix}"
+field = "Setting"
+value = "Value"
+keys_title = "Keys available for set"
+footer = "Change: {prefix}set <key> <value>"
+prefix = "Prefix"
+lang = "Language"
+brand = "Brand mark"
+sub_bullet = "Sub-item bullet"
+icon_ok = "Icon: success"
+icon_err = "Icon: error"
+icon_info = "Icon: info"
+icon_warn = "Icon: warning"
+icon_bullet = "Icon: bullet"
+icon_arrow = "Icon: arrow"
+icon_command = "Icon: command"
+icon_module = "Icon: module"
+icon_star = "Icon: star"
+icon_clock = "Icon: clock"
+icon_user = "Icon: user"
+plugins = "WASM plugins"
+usage_title = "Settings"
+usage = "Usage: {prefix}set <key> <value>. For example: {prefix}set prefix !"
+prefix_limit = "Prefix must not be empty and cannot be longer than 5 characters."
+lang_invalid = "Language must be ru or en."
+saved_title = "Saved"
+saved = "Setting {key} changed to \"{value}\"."
+bad_key_title = "Unknown setting"
+bad_key = "No such key. See the key list in {prefix}settings."
+
+[lang]
+title = "Interface language"
+current = "Current: {lang}"
+code = "Code"
+name = "Language"
+active = "Active"
+unknown = "Unknown language. Available: ru, en."
+changed_title = "Language changed"
+changed = "Interface language has been switched."
+
+[loader]
+title = "Modules"
+intro = "Built-in SheoUB modules. Disabled modules ignore their commands."
+module = "Module"
+commands = "Commands"
+status = "Status"
+footer = "Toggle: {prefix}module <name> <enable|disable>"
+usage = "Usage: {prefix}module <name> <enable|disable>"
+unknown_module = "Module \"{name}\" was not found."
+disabled_now = "Module \"{name}\" disabled."
+enabled_now = "Module \"{name}\" enabled."
+
+[security]
+title = "Security"
+owner = "Owner: {name} ({id})"
+sudo_empty = "Sudo list is empty."
+note = "Users in sudo may run commands with sudo access. Owner-only commands stay unavailable to them."
+usage = "Manage: {prefix}sudo add <id> | {prefix}sudo del <id>"
+invalid_id = "A numeric user ID is required."
+owner_self = "This is the owner ID — full access is already granted."
+added = "User {id} added to sudo."
+already = "User {id} is already in sudo."
+removed = "User {id} removed from sudo."
+not_found = "User {id} is not in sudo."
+
+[backup]
+title = "Backup"
+saved = "Backup saved: {path} ({size} bytes)."
+note = "The backup contains the config and account store, including secrets. Keep the file in a safe place."
+failed = "Failed to save backup: {error}"
+
+[config]
+title = "Configuration"
+field = "Setting"
+value = "Value"
+footer = "Change: {prefix}config set <key> <value>"
+api = "API"
+prefix = "Prefix"
+language = "Language"
+log_level = "Log level"
+inline_auto = "Inline bot auto-create"
+inline_token = "Inline bot token"
+present = "set"
+missing = "not set"
+plugins = "WASM plugins"
+brand = "Brand mark"
+file = "Config file"
+usage = "Usage: {prefix}config set <key> <value>. Keys: prefix, language, log_level, plugins.enabled, inline_bot.auto_create, theme.brand"
+bad_log_level = "Log level must be error, warn, info, debug or trace."
+bad_bool = "Expected true or false."
+bad_key = "Unknown configuration key."
+saved = "Config saved: {key} = {value}"
+
+[accounts]
+title = "Accounts"
+name = "Name"
+username = "Username"
+status = "Status"
+current = "current"
+total = "Total"
+
+[translate]
+title = "Translation"
+usage = "Usage: {prefix}translate <language code> <text>, e.g. {prefix}tr en Привет"
+to = "Translated to: {lang}"
+failed = "Telegram returned no translation."
+failed_reason = "Translation error: {error}"
+
+[ratelimit]
+title = "Send delay"
+current = "Current delay: {ms} ms."
+note = "The delay is applied before every outgoing userbot message."
+usage = "Change: {prefix}ratelimit <ms>"
+invalid = "An integer number of milliseconds is required (0–60000)."
+set = "Delay set: {ms} ms."
+
+[calc]
+title = "Calculator"
+usage = "Usage: {prefix}calc <expression>, e.g. {prefix}calc (2+3)*4"
+help = "Supported: + − * / % ^ and parentheses."
+error = "Invalid expression: {reason}"
+
+[plugins]
+title = "WASM plugins"
+enabled = "Plugins are enabled. Plugins folder: {dir}"
+disabled = "Plugins are disabled in config (plugins.enabled = false). Plugins folder: {dir}"
+none = "No plugins yet — drop a .wasm file into the plugins folder."
+plugin = "Plugin"
+grants = "Grants"
+usage = "Manage grants: {prefix}plugin <grant|revoke> <plugin> <permission>. Permissions: none, read_store, send_message"
+granted = "Permission {permission} granted to plugin {plugin}."
+revoked = "Permission {permission} revoked from plugin {plugin}."
+already = "Plugin {plugin} already has permission {permission}."
+not_granted = "Plugin {plugin} does not have permission {permission}."
+disabled_run = "WASM plugins are disabled. Enable with: config set plugins.enabled true"
+bad_name = "Plugin name may contain only latin letters, digits, '_' and '-'."
+not_found = "Plugin \"{name}\" was not found in the plugins folder."
+run_title = "Plugin executed"
+run_result = "Exit code: {code}"
+run_sent = "Messages sent: {count}"
+run_error = "Plugin error: {error}"
+run_logs = "Plugin log"
+
+[quickstart]
+greeting = "Hi, {name}! This is SheoUB — your Telegram userbot."
+summary = "Every screen is a rich message: headings, tables, lists, collapsible blocks and buttons."
+steps_title = "Getting started"
+step_account = "Account is authorized (ID {id})"
+step_lang = "Pick a language: {prefix}lang en or {prefix}lang ru"
+step_prefix = "Change the prefix if you want: {prefix}set prefix !"
+step_inline = "Check the inline bot: {prefix}inline"
+step_help = "Explore commands: {prefix}help"
+features_title = "What is inside"
+feature_rich = "Rich messages with tables, details and buttons"
+feature_modules = "Modules: help, settings, config, backups, security and more"
+feature_i18n = "Two interface languages: Russian and English"
+feature_plugins = "Optional WASM plugins with explicit permissions"
+copy_prefix = "Copy prefix"
+
+[inline]
+title = "Inline bot"
+auto_create = "Auto-create"
+token = "Token"
+token_present = "set"
+token_missing = "not set"
+username = "Bot username"
+field = "Setting"
+value = "Value"
+note = "When no token is set and auto-create is enabled, SheoUB will create a bot through BotFather on first start. You can also supply your own token in config.toml (inline_bot.token) or via SHEO_INLINE_BOT_TOKEN."
+
+[updater]
+note = "Update manually on the server: pull the repository changes and rebuild the Docker image."
+manual = "Update command"
+
+[module.help]
+desc = "command reference"
+[module.ping]
+desc = "liveness check"
+[module.info]
+desc = "account and system info"
+[module.settings]
+desc = "account and theme settings"
+[module.lang]
+desc = "interface language switch"
+[module.loader]
+desc = "built-in modules management"
+[module.security]
+desc = "sudo access and security"
+[module.backup]
+desc = "data backups"
+[module.config]
+desc = "global configuration"
+[module.accounts]
+desc = "account list"
+[module.translate]
+desc = "translation via Telegram"
+[module.ratelimit]
+desc = "outgoing message delay"
+[module.calc]
+desc = "safe expression calculator"
+[module.plugins]
+desc = "WASM plugin management"
+[module.quickstart]
+desc = "welcome and quick start"
+[module.updater]
+desc = "version and updates"
+[module.inline]
+desc = "inline bot status"
+
+[cmd.help]
+desc = "list commands or show help for one command"
+[cmd.ping]
+desc = "check that the userbot is alive"
+[cmd.info]
+desc = "userbot and account information"
+[cmd.id]
+desc = "show chat, sender and message IDs"
+[cmd.settings]
+desc = "show current settings"
+[cmd.set]
+desc = "change a setting: prefix, language, theme"
+[cmd.lang]
+desc = "show or change the interface language"
+[cmd.modules]
+desc = "list modules and their status"
+[cmd.module]
+desc = "enable or disable a module"
+[cmd.sudo]
+desc = "sudo list and management"
+[cmd.backup]
+desc = "save a backup of config and store"
+[cmd.config]
+desc = "show or change the global config"
+[cmd.accounts]
+desc = "list SheoUB accounts"
+[cmd.translate]
+desc = "translate text into another language"
+[cmd.ratelimit]
+desc = "show or set the send delay"
+[cmd.calc]
+desc = "evaluate an arithmetic expression"
+[cmd.plugins]
+desc = "list WASM plugins and their grants"
+[cmd.plugin]
+desc = "grant or revoke a plugin permission"
+[cmd.plug]
+desc = "run a WASM plugin"
+[cmd.start]
+desc = "welcome and quick start"
+[cmd.update]
+desc = "SheoUB version and update instructions"
+[cmd.inline]
+desc = "inline bot and auto-create status"

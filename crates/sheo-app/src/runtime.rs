@@ -1,0 +1,273 @@
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use sheo_core::util::truncate;
+use sheo_core::{AppPaths, Config, Lang, Store, ThemeConfig};
+use sheo_tl::{AccountClient, PeerRef, TlUser};
+use sheo_ui::Page;
+use tracing::{debug, warn};
+
+use crate::registry::{CommandContext, Registry};
+
+/// Per-account metadata stored in `accounts/<id>/account.toml`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountMeta {
+    pub phone: Option<String>,
+    pub username: Option<String>,
+    pub first_name: Option<String>,
+}
+
+impl AccountMeta {
+    pub fn load(path: &std::path::Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(raw) => toml::from_str(&raw).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let raw = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        sheo_core::util::atomic_write(path, raw.as_bytes())
+    }
+}
+
+/// Live state of a single logged-in account.
+pub struct AccountRuntime {
+    pub id: i64,
+    pub user: TlUser,
+    pub tg: AccountClient,
+    pub paths: AppPaths,
+    pub config: Arc<RwLock<Config>>,
+    pub store: Mutex<Store>,
+    pub registry: Arc<Registry>,
+    pub started_at: Instant,
+    pub botfather: Mutex<crate::botfather::BotFatherState>,
+}
+
+impl AccountRuntime {
+    pub fn new(
+        id: i64,
+        user: TlUser,
+        tg: AccountClient,
+        paths: AppPaths,
+        config: Arc<RwLock<Config>>,
+        registry: Arc<Registry>,
+        store: Store,
+    ) -> Self {
+        Self {
+            id,
+            user,
+            tg,
+            paths,
+            config,
+            store: Mutex::new(store),
+            registry,
+            started_at: Instant::now(),
+            botfather: Mutex::new(crate::botfather::BotFatherState::default()),
+        }
+    }
+
+    pub fn uptime(&self) -> Duration {
+        self.started_at.elapsed()
+    }
+
+    /// Current interface language: per-account override, then global config.
+    pub fn lang(&self) -> Lang {
+        let override_lang: Option<String> = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<String>("settings.lang"));
+        match override_lang {
+            Some(value) => Lang::parse(&value),
+            None => self.config.read().map(|cfg| cfg.lang()).unwrap_or(Lang::Ru),
+        }
+    }
+
+    /// Current command prefix(es): per-account override, then global config.
+    /// Every character of the returned string is treated as a separate prefix.
+    pub fn prefix(&self) -> String {
+        let override_prefix: Option<String> = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<String>("settings.prefix"));
+        match override_prefix {
+            Some(value) if !value.is_empty() => value,
+            _ => self
+                .config
+                .read()
+                .map(|cfg| cfg.prefix.clone())
+                .unwrap_or_else(|_| ".".to_string()),
+        }
+    }
+
+    pub fn sudo_list(&self) -> Vec<i64> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<i64>>("security.sudo"))
+            .unwrap_or_default()
+    }
+
+    pub fn is_module_disabled(&self, name: &str) -> bool {
+        let disabled: Vec<String> = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<String>>("loader.disabled"))
+            .unwrap_or_default();
+        disabled.iter().any(|item| item == name)
+    }
+
+    /// Theme with per-account overrides from the store applied on top of the config.
+    pub fn theme(&self) -> ThemeConfig {
+        let mut theme = self
+            .config
+            .read()
+            .map(|cfg| cfg.theme.clone())
+            .unwrap_or_default();
+        if let Ok(store) = self.store.lock() {
+            if let Some(value) = store.get::<String>("theme.brand") {
+                theme.brand = value;
+            }
+            if let Some(value) = store.get::<String>("theme.sub_bullet") {
+                theme.sub_bullet = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.ok") {
+                theme.icons.ok = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.err") {
+                theme.icons.err = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.info") {
+                theme.icons.info = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.warn") {
+                theme.icons.warn = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.bullet") {
+                theme.icons.bullet = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.arrow") {
+                theme.icons.arrow = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.command") {
+                theme.icons.command = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.module") {
+                theme.icons.module = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.star") {
+                theme.icons.star = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.clock") {
+                theme.icons.clock = value;
+            }
+            if let Some(value) = store.get::<String>("theme.icons.user") {
+                theme.icons.user = value;
+            }
+        }
+        theme
+    }
+
+    pub fn save_store(&self) {
+        if let Ok(mut store) = self.store.lock() {
+            if let Err(err) = store.save() {
+                warn!("failed to save store: {err}");
+            }
+        }
+    }
+
+    fn rate_limit_delay(&self) -> Duration {
+        let millis = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<u64>("ratelimit.delay_ms"))
+            .unwrap_or(0);
+        Duration::from_millis(millis.min(60_000))
+    }
+
+    /// Low-level rich page sender with plain-text fallback.
+    pub async fn send_page(
+        &self,
+        peer: PeerRef,
+        page: &Page,
+        reply_to: Option<i32>,
+    ) -> anyhow::Result<()> {
+        let delay = self.rate_limit_delay();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let html = page.render_html();
+        let fallback = truncate(&page.render_text(), 4000);
+        match self
+            .tg
+            .send_rich(peer, html, fallback.clone(), reply_to, false)
+            .await
+        {
+            Ok(_) => {
+                debug!("rich message sent to {:?}", peer.id);
+                Ok(())
+            }
+            Err(err) => {
+                warn!("rich send failed ({err}); falling back to plain text");
+                self.tg.send_text(peer, fallback, reply_to, false).await?;
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn reply_page(&self, ctx: &CommandContext, page: Page) -> anyhow::Result<()> {
+        self.send_page(ctx.peer, &page, Some(ctx.message_id)).await
+    }
+
+    pub async fn reply_text(&self, ctx: &CommandContext, text: String) -> anyhow::Result<()> {
+        let delay = self.rate_limit_delay();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        self.tg.send_text(ctx.peer, text, Some(ctx.message_id), false).await?;
+        Ok(())
+    }
+
+    /// Sends trusted HTML as a rich message with a plain fallback.
+    pub async fn reply_rich_html(
+        &self,
+        ctx: &CommandContext,
+        html: String,
+        fallback: String,
+    ) -> anyhow::Result<()> {
+        match self
+            .tg
+            .send_rich(ctx.peer, html, fallback.clone(), Some(ctx.message_id), false)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                warn!("rich send failed ({err}); falling back to plain text");
+                self.tg
+                    .send_text(ctx.peer, fallback, Some(ctx.message_id), false)
+                    .await?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Edits an existing message into a new page.
+    pub async fn edit_page(&self, peer: PeerRef, message_id: i32, page: &Page) -> anyhow::Result<()> {
+        let html = page.render_html();
+        let fallback = truncate(&page.render_text(), 4000);
+        match self.tg.edit_rich(peer, message_id, html, Some(fallback.clone())).await {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                warn!("rich edit failed ({err}); falling back to plain text");
+                self.tg.edit_text(peer, message_id, fallback).await?;
+                Ok(())
+            }
+        }
+    }
+}

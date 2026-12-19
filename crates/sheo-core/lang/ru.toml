@@ -1,0 +1,311 @@
+# SheoUB — русский язык (по умолчанию)
+
+[common]
+enabled = "включено"
+disabled = "выключено"
+
+[error]
+command_failed = "Ошибка выполнения команды: {error}"
+
+[perm]
+owner = "владелец"
+sudo = "sudo"
+everyone = "все"
+
+[help]
+title = "Справка"
+intro = "Префикс команд: {prefix}. Полный список модулей и команд — ниже."
+not_found_title = "Команда не найдена"
+not_found = "Команда «{name}» не найдена. Проверь список в {prefix}help."
+module = "Модуль"
+permission = "Доступ"
+usage = "Использование"
+aliases = "Синонимы"
+field = "Поле"
+value = "Значение"
+footer = "Подробнее: {prefix}help <команда>"
+
+[ping]
+uptime = "Аптайм: {uptime}"
+
+[info]
+title = "Информация об аккаунте и системе"
+version = "Версия"
+account = "Аккаунт"
+username = "Username"
+language = "Язык"
+prefix = "Префикс"
+modules = "Модулей"
+commands = "Команд"
+uptime = "Аптайм"
+platform = "Платформа"
+field = "Параметр"
+value = "Значение"
+
+[id]
+title = "Идентификаторы"
+private = "личный чат"
+group = "группа / канал"
+chat_id = "ID чата"
+chat_type = "Тип чата"
+sender_id = "ID отправителя"
+message_id = "ID сообщения"
+reply_to = "Ответ на сообщение"
+field = "Параметр"
+value = "Значение"
+
+[settings]
+title = "Настройки"
+intro = "Текущие настройки аккаунта. Префикс: {prefix}"
+field = "Параметр"
+value = "Значение"
+keys_title = "Доступные ключи для set"
+footer = "Изменить: {prefix}set <ключ> <значение>"
+prefix = "Префикс"
+lang = "Язык"
+brand = "Знак бренда"
+sub_bullet = "Подпункт списка"
+icon_ok = "Иконка: успех"
+icon_err = "Иконка: ошибка"
+icon_info = "Иконка: инфо"
+icon_warn = "Иконка: внимание"
+icon_bullet = "Иконка: пункт"
+icon_arrow = "Иконка: стрелка"
+icon_command = "Иконка: команда"
+icon_module = "Иконка: модуль"
+icon_star = "Иконка: звезда"
+icon_clock = "Иконка: время"
+icon_user = "Иконка: пользователь"
+plugins = "WASM-плагины"
+usage_title = "Настройки"
+usage = "Использование: {prefix}set <ключ> <значение>. Например: {prefix}set prefix !"
+prefix_limit = "Префикс должен быть непустым и не длиннее 5 символов."
+lang_invalid = "Язык должен быть ru или en."
+saved_title = "Сохранено"
+saved = "Параметр {key} изменён на «{value}»."
+bad_key_title = "Неизвестный параметр"
+bad_key = "Такого ключа нет. Список ключей — в {prefix}settings."
+
+[lang]
+title = "Язык интерфейса"
+current = "Сейчас: {lang}"
+code = "Код"
+name = "Язык"
+active = "Текущий"
+unknown = "Неизвестный язык. Доступны: ru, en."
+changed_title = "Язык изменён"
+changed = "Язык интерфейса переключён."
+
+[loader]
+title = "Модули"
+intro = "Встроенные модули SheoUB. Отключённые модули не реагируют на команды."
+module = "Модуль"
+commands = "Команд"
+status = "Статус"
+footer = "Включить/выключить: {prefix}module <имя> <enable|disable>"
+usage = "Использование: {prefix}module <имя> <enable|disable>"
+unknown_module = "Модуль «{name}» не найден."
+disabled_now = "Модуль «{name}» отключён."
+enabled_now = "Модуль «{name}» включён."
+
+[security]
+title = "Безопасность"
+owner = "Владелец: {name} ({id})"
+sudo_empty = "Список sudo пуст."
+note = "Пользователи из sudo могут выполнять команды с доступом sudo. Команды владельца им недоступны."
+usage = "Управление: {prefix}sudo add <id> | {prefix}sudo del <id>"
+invalid_id = "Нужен числовой ID пользователя."
+owner_self = "Это ID владельца — он уже имеет полный доступ."
+added = "Пользователь {id} добавлен в sudo."
+already = "Пользователь {id} уже в списке sudo."
+removed = "Пользователь {id} удалён из sudo."
+not_found = "Пользователя {id} нет в списке sudo."
+
+[backup]
+title = "Резервная копия"
+saved = "Копия сохранена: {path} ({size} байт)."
+note = "В копию входят конфиг и хранилище аккаунта, включая секреты. Храни файл в безопасном месте."
+failed = "Не удалось сохранить копию: {error}"
+
+[config]
+title = "Конфигурация"
+field = "Параметр"
+value = "Значение"
+footer = "Изменить: {prefix}config set <ключ> <значение>"
+api = "API"
+prefix = "Префикс"
+language = "Язык"
+log_level = "Уровень логов"
+inline_auto = "Автосоздание инлайн-бота"
+inline_token = "Токен инлайн-бота"
+present = "задан"
+missing = "не задан"
+plugins = "WASM-плагины"
+brand = "Знак бренда"
+file = "Файл конфига"
+usage = "Использование: {prefix}config set <ключ> <значение>. Ключи: prefix, language, log_level, plugins.enabled, inline_bot.auto_create, theme.brand"
+bad_log_level = "Уровень логов: error, warn, info, debug или trace."
+bad_bool = "Ожидается true или false."
+bad_key = "Неизвестный ключ конфигурации."
+saved = "Конфиг сохранён: {key} = {value}"
+
+[accounts]
+title = "Аккаунты"
+name = "Имя"
+username = "Username"
+status = "Статус"
+current = "текущий"
+total = "Всего"
+
+[translate]
+title = "Перевод"
+usage = "Использование: {prefix}translate <код языка> <текст>, например {prefix}tr en Привет"
+to = "Перевод на: {lang}"
+failed = "Telegram не вернул перевод."
+failed_reason = "Ошибка перевода: {error}"
+
+[ratelimit]
+title = "Задержка отправки"
+current = "Текущая задержка: {ms} мс."
+note = "Задержка применяется перед каждым исходящим сообщением юзербота."
+usage = "Изменить: {prefix}ratelimit <мс>"
+invalid = "Нужно целое число миллисекунд (0–60000)."
+set = "Задержка установлена: {ms} мс."
+
+[calc]
+title = "Калькулятор"
+usage = "Использование: {prefix}calc <выражение>, например {prefix}calc (2+3)*4"
+help = "Поддерживаются + − * / % ^ и скобки."
+error = "Неверное выражение: {reason}"
+
+[plugins]
+title = "WASM-плагины"
+enabled = "Плагины включены. Папка плагинов: {dir}"
+disabled = "Плагины выключены в конфиге (plugins.enabled = false). Папка плагинов: {dir}"
+none = "Плагинов пока нет — положи .wasm файл в папку плагинов."
+plugin = "Плагин"
+grants = "Права"
+usage = "Управление правами: {prefix}plugin <grant|revoke> <плагин> <право>. Права: none, read_store, send_message"
+granted = "Плагину {plugin} выдано право {permission}."
+revoked = "У плагина {plugin} отозвано право {permission}."
+already = "У плагина {plugin} уже есть право {permission}."
+not_granted = "У плагина {plugin} нет права {permission}."
+disabled_run = "WASM-плагины выключены. Включи: config set plugins.enabled true"
+bad_name = "Имя плагина может содержать только латинские буквы, цифры, «_» и «-»."
+not_found = "Плагин «{name}» не найден в папке плагинов."
+run_title = "Плагин выполнен"
+run_result = "Код возврата: {code}"
+run_sent = "Отправлено сообщений: {count}"
+run_error = "Ошибка плагина: {error}"
+run_logs = "Лог плагина"
+
+[quickstart]
+greeting = "Привет, {name}! Это SheoUB — твой юзербот в Telegram."
+summary = "Все интерфейсы — rich-сообщения: заголовки, таблицы, списки, сворачиваемые блоки и кнопки."
+steps_title = "С чего начать"
+step_account = "Аккаунт авторизован (ID {id})"
+step_lang = "Выбери язык: {prefix}lang en или {prefix}lang ru"
+step_prefix = "Смени префикс при желании: {prefix}set prefix !"
+step_inline = "Проверь инлайн-бота: {prefix}inline"
+step_help = "Изучи команды: {prefix}help"
+features_title = "Что внутри"
+feature_rich = "Rich-сообщения с таблицами, деталями и кнопками"
+feature_modules = "Модули: справка, настройки, конфиг, бэкапы, безопасность и другие"
+feature_i18n = "Два языка интерфейса: русский и английский"
+feature_plugins = "Опциональные WASM-плагины с запрашиваемыми правами"
+copy_prefix = "Скопировать префикс"
+
+[inline]
+title = "Инлайн-бот"
+auto_create = "Автосоздание"
+token = "Токен"
+token_present = "задан"
+token_missing = "не задан"
+username = "Username бота"
+field = "Параметр"
+value = "Значение"
+note = "Если токена нет и автосоздание включено, SheoUB сам создаст бота через BotFather при первом запуске. Можно указать свой токен в config.toml (inline_bot.token) или через SHEO_INLINE_BOT_TOKEN."
+
+[updater]
+note = "Обновление выполняй на сервере вручную: подтяни изменения репозитория и пересобери Docker-образ."
+manual = "Команда обновления"
+
+[module.help]
+desc = "справка по командам"
+[module.ping]
+desc = "проверка отклика"
+[module.info]
+desc = "информация об аккаунте и системе"
+[module.settings]
+desc = "настройки аккаунта и темы"
+[module.lang]
+desc = "переключение языка интерфейса"
+[module.loader]
+desc = "управление встроенными модулями"
+[module.security]
+desc = "доступ sudo и безопасность"
+[module.backup]
+desc = "резервное копирование данных"
+[module.config]
+desc = "глобальная конфигурация"
+[module.accounts]
+desc = "список аккаунтов"
+[module.translate]
+desc = "перевод текста средствами Telegram"
+[module.ratelimit]
+desc = "задержка отправки сообщений"
+[module.calc]
+desc = "безопасный калькулятор выражений"
+[module.plugins]
+desc = "управление WASM-плагинами"
+[module.quickstart]
+desc = "приветствие и быстрый старт"
+[module.updater]
+desc = "версия и обновление"
+[module.inline]
+desc = "состояние инлайн-бота"
+
+[cmd.help]
+desc = "список команд или справка по команде"
+[cmd.ping]
+desc = "проверить, что юзербот жив"
+[cmd.info]
+desc = "информация о юзерботе и аккаунте"
+[cmd.id]
+desc = "показать ID чата, отправителя и сообщения"
+[cmd.settings]
+desc = "показать текущие настройки"
+[cmd.set]
+desc = "изменить настройку: префикс, язык, тему"
+[cmd.lang]
+desc = "показать или сменить язык интерфейса"
+[cmd.modules]
+desc = "список модулей и их статус"
+[cmd.module]
+desc = "включить или выключить модуль"
+[cmd.sudo]
+desc = "список sudo и управление им"
+[cmd.backup]
+desc = "сохранить резервную копию конфига и хранилища"
+[cmd.config]
+desc = "показать или изменить глобальный конфиг"
+[cmd.accounts]
+desc = "список аккаунтов SheoUB"
+[cmd.translate]
+desc = "перевести текст на другой язык"
+[cmd.ratelimit]
+desc = "показать или задать задержку отправки"
+[cmd.calc]
+desc = "вычислить арифметическое выражение"
+[cmd.plugins]
+desc = "список WASM-плагинов и их прав"
+[cmd.plugin]
+desc = "выдать или отозвать право у плагина"
+[cmd.plug]
+desc = "запустить WASM-плагин"
+[cmd.start]
+desc = "приветствие и быстрый старт"
+[cmd.update]
+desc = "версия SheoUB и как обновиться"
+[cmd.inline]
+desc = "состояние инлайн-бота и автосоздания"

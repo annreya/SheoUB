@@ -1,0 +1,186 @@
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::Path;
+
+/// Escapes text for inclusion in HTML content.
+pub fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Escapes text for inclusion inside a double-quoted HTML attribute.
+pub fn escape_attr(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Truncates by Unicode chars and appends an ellipsis when needed.
+pub fn truncate(input: &str, max_chars: usize) -> String {
+    if input.chars().count() <= max_chars {
+        return input.to_string();
+    }
+    let mut out: String = input.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Writes bytes to `path` atomically: temp file in the same directory, fsync, rename.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+        tighten_dir(parent);
+    }
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
+    {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    tighten_file(&tmp);
+    if path.exists() {
+        // Windows rename does not replace existing files.
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path)?;
+    tighten_file(path);
+    Ok(())
+}
+
+/// Reads a text file; returns `None` when the file does not exist.
+pub fn read_text(path: &Path) -> std::io::Result<Option<String>> {
+    match File::open(path) {
+        Ok(mut file) => {
+            let mut buf = String::new();
+            file.read_to_string(&mut buf)?;
+            Ok(Some(buf))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Marks a file as private (owner read/write only) on Unix systems.
+pub fn tighten_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Marks a directory as private (owner only) on Unix systems.
+pub fn tighten_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Generates an URL-safe random token of `len` characters.
+pub fn random_token(len: usize) -> String {
+    use base64::Engine;
+    let bytes: Vec<u8> = (0..len).map(|_| rand::random::<u8>()).collect();
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    encoded.chars().take(len).collect()
+}
+
+/// Generates a positive 63-bit random id (suitable for MTProto random_id).
+pub fn random_id() -> i64 {
+    rand::random::<i64>() & i64::MAX
+}
+
+/// Formats seconds into `1d 2h 3m 4s`, skipping zero units.
+pub fn format_duration(total_secs: u64) -> String {
+    let mut secs = total_secs;
+    let days = secs / 86_400;
+    secs %= 86_400;
+    let hours = secs / 3_600;
+    secs %= 3_600;
+    let minutes = secs / 60;
+    secs %= 60;
+    let mut parts = Vec::new();
+    if days > 0 {
+        parts.push(format!("{days}d"));
+    }
+    if hours > 0 {
+        parts.push(format!("{hours}h"));
+    }
+    if minutes > 0 {
+        parts.push(format!("{minutes}m"));
+    }
+    if secs > 0 || parts.is_empty() {
+        parts.push(format!("{secs}s"));
+    }
+    parts.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_html_and_attributes() {
+        assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
+        assert_eq!(escape_attr("\"x\" 'y' & <z>"), "&quot;x&quot; &#39;y&#39; &amp; &lt;z&gt;");
+    }
+
+    #[test]
+    fn truncates_by_chars() {
+        assert_eq!(truncate("привет", 10), "привет");
+        assert_eq!(truncate("привет мир", 4), "при…");
+    }
+
+    #[test]
+    fn formats_durations() {
+        assert_eq!(format_duration(0), "0s");
+        assert_eq!(format_duration(61), "1m 1s");
+        assert_eq!(format_duration(90_061), "1d 1h 1m 1s");
+    }
+
+    #[test]
+    fn random_tokens_have_requested_length() {
+        assert_eq!(random_token(12).len(), 12);
+        assert!(random_id() >= 0);
+    }
+
+    #[test]
+    fn atomic_write_replaces_content() {
+        let dir = std::env::temp_dir().join(format!("sheo-test-{}", random_token(8)));
+        let path = dir.join("file.txt");
+        atomic_write(&path, b"first").unwrap();
+        atomic_write(&path, b"second").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

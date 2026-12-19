@@ -1,0 +1,7 @@
+target/
+data/
+.git/
+*.session
+*.session-*
+.env
+*.log

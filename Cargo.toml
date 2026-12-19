@@ -1,0 +1,51 @@
+﻿[workspace]
+resolver = "2"
+members = [
+    "crates/sheo-core",
+    "crates/sheo-tl",
+    "crates/sheo-ui",
+    "crates/sheo-app",
+    "crates/sheo-plugins",
+    "crates/sheo",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+authors = ["SheoUB contributors"]
+repository = "https://github.com/annreya/SheoUB"
+
+[workspace.dependencies]
+sheo-core = { path = "crates/sheo-core" }
+sheo-tl = { path = "crates/sheo-tl" }
+sheo-ui = { path = "crates/sheo-ui" }
+sheo-app = { path = "crates/sheo-app" }
+sheo-plugins = { path = "crates/sheo-plugins" }
+
+grammers-client = { git = "https://codeberg.org/Lonami/grammers", package = "grammers-client" }
+grammers-session = { git = "https://codeberg.org/Lonami/grammers", package = "grammers-session" }
+grammers-tl-types = { git = "https://codeberg.org/Lonami/grammers", package = "grammers-tl-types" }
+
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-util = "0.3"
+async-trait = "0.1"
+rand = "0.9"
+base64 = "0.22"
+zeroize = "1"
+directories = "6"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+codegen-units = 1
+
+
