@@ -186,6 +186,57 @@ impl AccountClient {
         Ok(sent)
     }
 
+    /// Asks the inline bot for the result of `query` and sends it into `peer` as the user.
+    ///
+    /// The bot's rich article with its rich buttons then appears in `peer` itself (including
+    /// Saved Messages), instead of in the private chat with the bot.
+    pub async fn send_inline_result(
+        &self,
+        bot_username: &str,
+        query: &str,
+        peer: PeerRef,
+    ) -> anyhow::Result<()> {
+        let Some(bot) = self.resolve_username(bot_username).await? else {
+            anyhow::bail!("inline bot @{bot_username} not found");
+        };
+        let future = async {
+            let mut results = self.client.inline_query(bot, query);
+            match results.next().await {
+                Ok(Some(result)) => result
+                    .send(peer)
+                    .await
+                    .map_err(|err| anyhow::anyhow!("sendInlineBotResult failed: {err}")),
+                Ok(None) => anyhow::bail!("inline bot returned no results"),
+                Err(err) => anyhow::bail!("inline query failed: {err}"),
+            }
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(15), future).await {
+            Ok(result) => result,
+            Err(_) => anyhow::bail!("inline query timed out"),
+        }
+    }
+
+    /// Uploads a local file and sends it as a document with an optional HTML caption.
+    pub async fn send_document(
+        &self,
+        peer: PeerRef,
+        path: &Path,
+        caption: Option<String>,
+        reply_to: Option<i32>,
+    ) -> anyhow::Result<ChatMessage> {
+        let uploaded = self
+            .client
+            .upload_file(path)
+            .await
+            .map_err(|err| anyhow::anyhow!("upload failed: {err}"))?;
+        let mut message = InputMessage::new().document(uploaded).reply_to(reply_to);
+        if let Some(caption) = caption.filter(|text| !text.is_empty()) {
+            message = message.text(caption);
+        }
+        let sent = self.client.send_message(peer, message).await?;
+        Ok(sent)
+    }
+
     /// Edits a message into a rich one (raw TL call because the high-level helper lacks rich support).
     pub async fn edit_rich(
         &self,

@@ -9,15 +9,16 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sheo_core::util::truncate;
 use sheo_core::{Permission, t, tf};
+use sheo_tl::PeerRef;
 use sheo_ui::{Block, Button, Page};
 
-use crate::botapi::{BotApi, esc, rich_button_row};
+use crate::botapi::{BotApi, esc, rich_article_result, rich_button_row};
 use crate::heroku_mods::{self, HModule};
 use crate::registry::{CommandContext, CommandDef, Module};
-use crate::runtime::AccountRuntime;
+use crate::runtime::{AccountRuntime, PendingInline};
 
 pub struct HelpModule;
 
@@ -176,8 +177,8 @@ fn fill(template: &str, args: &[&str]) -> String {
     out
 }
 
-/// Renders the Rich Message article (Bot API `sendRichMessage`) with module buttons.
-fn render_home(account: &AccountRuntime) -> String {
+/// Renders the Rich Message help article with module buttons for the chat `scope`.
+fn render_home(account: &AccountRuntime, scope: i64) -> String {
     let lang = account.lang();
     let theme = account.theme();
     let entries = collect_modules(account);
@@ -213,7 +214,7 @@ fn render_home(account: &AccountRuntime) -> String {
             }
             (
                 format!("{} {}{}", entry.icon, truncate(&entry.name, 24), marks),
-                format!("h:m:{}", entry.key),
+                format!("h:m:{scope}:{}", entry.key),
             )
         })
         .collect();
@@ -234,7 +235,7 @@ fn render_home(account: &AccountRuntime) -> String {
 }
 
 /// Renders a module card Rich Message article: commands in monospace and action buttons.
-fn render_module(account: &AccountRuntime, key: &str) -> Option<String> {
+fn render_module(account: &AccountRuntime, key: &str, scope: i64) -> Option<String> {
     let lang = account.lang();
     let entry = entry_by_key(account, key)?;
     let undoc = hk(lang, "help", "undoc");
@@ -310,37 +311,94 @@ fn render_module(account: &AccountRuntime, key: &str) -> Option<String> {
         t(lang, "help.ui_disable")
     };
     html.push_str(&rich_button_row(&[
-        (hk(lang, "heroku_config", "back_btn"), "h:home".to_string()),
-        (t(lang, "help.ui_refresh"), format!("h:m:{key}")),
+        (hk(lang, "heroku_config", "back_btn"), format!("h:home:{scope}")),
+        (t(lang, "help.ui_refresh"), format!("h:m:{scope}:{key}")),
     ]));
     html.push('\n');
     if entry.is_heroku() {
         html.push_str(&rich_button_row(&[
-            (t(lang, "help.ui_file"), format!("h:f:{key}")),
-            (hide_label, format!("h:h:{key}")),
+            (t(lang, "help.ui_file"), format!("h:f:{scope}:{key}")),
+            (hide_label, format!("h:h:{scope}:{key}")),
         ]));
         html.push('\n');
         html.push_str(&rich_button_row(&[
-            (toggle_label, format!("h:t:{key}")),
-            (t(lang, "help.ui_unload"), format!("h:u:{key}")),
+            (toggle_label, format!("h:t:{scope}:{key}")),
+            (t(lang, "help.ui_unload"), format!("h:u:{scope}:{key}")),
         ]));
         html.push('\n');
     } else {
-        html.push_str(&rich_button_row(&[(hide_label, format!("h:h:{key}"))]));
+        html.push_str(&rich_button_row(&[(hide_label, format!("h:h:{scope}:{key}"))]));
         html.push('\n');
-        html.push_str(&rich_button_row(&[(toggle_label, format!("h:t:{key}"))]));
+        html.push_str(&rich_button_row(&[(toggle_label, format!("h:t:{scope}:{key}"))]));
         html.push('\n');
     }
     Some(html)
 }
 
-/// Sends the interactive Rich Message help panel into the chat with the inline bot.
-pub async fn open_help_panel(account: &AccountRuntime) -> anyhow::Result<i64> {
-    let Some(api) = account.bot_api() else {
+/// Registers a rich article for the inline bot and makes the userbot post it into `peer`.
+async fn send_inline_panel(
+    account: &AccountRuntime,
+    peer: PeerRef,
+    chat_id: i64,
+    title: &str,
+    description: &str,
+    html: String,
+) -> anyhow::Result<()> {
+    let username = account
+        .config
+        .read()
+        .ok()
+        .and_then(|cfg| cfg.inline_bot.username.clone())
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("inline bot username is unknown"))?;
+    let token = format!("h{:032x}", rand::random::<u128>());
+    account.register_inline_unit(
+        token.clone(),
+        PendingInline {
+            title: title.to_string(),
+            description: description.to_string(),
+            html,
+        },
+    );
+    account.remember_panel_peer(chat_id, peer);
+    if let Err(err) = account.tg.send_inline_result(&username, &token, peer).await {
+        let _ = account.take_inline_unit(&token);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Sends the interactive Rich Message help panel into the chat where `.help` was typed.
+pub async fn open_help_panel(
+    account: &AccountRuntime,
+    peer: PeerRef,
+    chat_id: i64,
+) -> anyhow::Result<()> {
+    if account.bot_api().is_none() {
         anyhow::bail!("inline bot is not running");
-    };
-    let html = render_home(account);
-    api.send_rich_message(account.id, &html).await
+    }
+    let lang = account.lang();
+    let theme = account.theme();
+    let title = format!("{} {}", theme.icons.module, hk(lang, "help", "name"));
+    let html = render_home(account, chat_id);
+    send_inline_panel(account, peer, chat_id, &title, "SheoUB", html).await
+}
+
+/// Sends the Rich Message module card into the chat where `.help <module>` was typed.
+pub async fn open_module_panel(
+    account: &AccountRuntime,
+    peer: PeerRef,
+    chat_id: i64,
+    key: &str,
+) -> anyhow::Result<()> {
+    if account.bot_api().is_none() {
+        anyhow::bail!("inline bot is not running");
+    }
+    let entry = entry_by_key(account, key).ok_or_else(|| anyhow::anyhow!("unknown module"))?;
+    let html = render_module(account, key, chat_id).ok_or_else(|| anyhow::anyhow!("cannot render module"))?;
+    let title = format!("{} {}", entry.icon, entry.name);
+    let description = truncate(&entry.description, 80);
+    send_inline_panel(account, peer, chat_id, &title, &description, html).await
 }
 
 fn toggle_hidden(account: &AccountRuntime, hidden_key: &str) -> anyhow::Result<bool> {
@@ -430,6 +488,51 @@ fn decode_rich_callback(raw: &str) -> String {
     raw.to_string()
 }
 
+/// Handles a Bot API `inline_query` coming from the userbot's own inline panel request.
+pub async fn handle_inline_query(
+    account: &Arc<AccountRuntime>,
+    api: &Arc<BotApi>,
+    query: &Value,
+) -> anyhow::Result<()> {
+    let query_id = query.get("id").and_then(Value::as_str).unwrap_or("");
+    if query_id.is_empty() {
+        return Ok(());
+    }
+    let from_id = query.pointer("/from/id").and_then(Value::as_i64).unwrap_or(0);
+    let text = query.get("query").and_then(Value::as_str).unwrap_or("").trim();
+    if from_id != account.id {
+        let _ = api.answer_inline_query(query_id, json!([]), 0).await;
+        return Ok(());
+    }
+    let Some(unit) = account.take_inline_unit(text) else {
+        let _ = api.answer_inline_query(query_id, json!([]), 0).await;
+        return Ok(());
+    };
+    let result = rich_article_result(text, &unit.title, &unit.description, &unit.html);
+    api.answer_inline_query(query_id, json!([result]), 0).await?;
+    tracing::debug!("inline query answered: token={text} title={:?}", unit.title);
+    Ok(())
+}
+
+/// Edits the panel message: inline messages use `inline_message_id`, direct bot messages use
+/// `chat_id` + `message_id`.
+async fn edit_panel(
+    api: &BotApi,
+    inline_message_id: Option<&str>,
+    chat_id: Option<i64>,
+    message_id: Option<i64>,
+    html: &str,
+) -> anyhow::Result<()> {
+    if let Some(inline_message_id) = inline_message_id {
+        api.edit_rich_inline_message(inline_message_id, html).await?;
+    } else if let (Some(chat_id), Some(message_id)) = (chat_id, message_id) {
+        api.edit_rich_message(chat_id, message_id, html).await?;
+    } else {
+        anyhow::bail!("callback query has no editable message");
+    }
+    Ok(())
+}
+
 /// Handles a Bot API `callback_query` produced by the interactive help panel.
 pub async fn handle_callback(
     account: &Arc<AccountRuntime>,
@@ -441,42 +544,65 @@ pub async fn handle_callback(
     let data = decode_rich_callback(&raw_data);
     tracing::debug!("rich callback raw={raw_data:?} decoded={data:?}");
     let from_id = query.pointer("/from/id").and_then(Value::as_i64).unwrap_or(0);
-    let chat_id = query.pointer("/message/chat/id").and_then(Value::as_i64).unwrap_or(0);
+    let inline_message_id = query
+        .get("inline_message_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let chat_id = query.pointer("/message/chat/id").and_then(Value::as_i64);
     let message_id = query
         .pointer("/message/message_id")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+        .and_then(Value::as_i64);
     let lang = account.lang();
-    if from_id != account.id || chat_id == 0 || message_id == 0 {
+    if from_id != account.id {
         api.answer_callback(&cb_id, &t(lang, "help.toast_owner_only"), true)
             .await;
         return Ok(());
     }
-
-    if data == "h:home" {
-        let html = render_home(account);
-        api.edit_rich_message(chat_id, message_id, &html).await?;
+    if inline_message_id.is_none() && (chat_id.is_none() || message_id.is_none()) {
         api.answer_callback(&cb_id, "", false).await;
         return Ok(());
     }
 
-    let mut parts = data.splitn(3, ':');
-    let action = parts.next().unwrap_or("");
-    let kind = parts.next().unwrap_or("");
-    let key = parts.next().unwrap_or("");
-    if action != "h" {
+    if data == "h:home" || data.starts_with("h:home:") {
+        let scope = data
+            .strip_prefix("h:home:")
+            .and_then(|value| value.parse::<i64>().ok())
+            .or(chat_id)
+            .unwrap_or(account.id);
+        let html = render_home(account, scope);
+        edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
         api.answer_callback(&cb_id, "", false).await;
         return Ok(());
     }
 
-    match kind {
+    // Format: `h:<kind>:<scope>:<key>`; legacy buttons without scope are still understood.
+    let parts: Vec<&str> = data.splitn(4, ':').collect();
+    if parts.len() < 3 || parts[0] != "h" {
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+    let action = parts[1];
+    let (scope, key) = if parts.len() >= 4 {
+        match parts[2].parse::<i64>() {
+            Ok(scope) => (scope, parts[3].to_string()),
+            Err(_) => (
+                chat_id.unwrap_or(account.id),
+                format!("{}:{}", parts[2], parts[3]),
+            ),
+        }
+    } else {
+        (chat_id.unwrap_or(account.id), String::new())
+    };
+
+    match action {
         "m" => {
-            let html = render_module(account, key).unwrap_or_else(|| render_home(account));
-            api.edit_rich_message(chat_id, message_id, &html).await?;
+            let html =
+                render_module(account, &key, scope).unwrap_or_else(|| render_home(account, scope));
+            edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
             api.answer_callback(&cb_id, "", false).await;
         }
         "h" => {
-            let Some(entry) = entry_by_key(account, key) else {
+            let Some(entry) = entry_by_key(account, &key) else {
                 api.answer_callback(&cb_id, "", false).await;
                 return Ok(());
             };
@@ -485,13 +611,13 @@ pub async fn handle_callback(
                 lang,
                 if hidden { "help.toast_hidden" } else { "help.toast_shown" },
             );
-            if let Some(html) = render_module(account, key) {
-                api.edit_rich_message(chat_id, message_id, &html).await?;
+            if let Some(html) = render_module(account, &key, scope) {
+                edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
             }
             api.answer_callback(&cb_id, &toast, false).await;
         }
         "t" => {
-            let Some(entry) = entry_by_key(account, key) else {
+            let Some(entry) = entry_by_key(account, &key) else {
                 api.answer_callback(&cb_id, "", false).await;
                 return Ok(());
             };
@@ -500,13 +626,13 @@ pub async fn handle_callback(
                 lang,
                 if disabled { "help.toast_disabled" } else { "help.toast_enabled" },
             );
-            if let Some(html) = render_module(account, key) {
-                api.edit_rich_message(chat_id, message_id, &html).await?;
+            if let Some(html) = render_module(account, &key, scope) {
+                edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
             }
             api.answer_callback(&cb_id, &toast, false).await;
         }
         "f" => {
-            let Some(entry) = entry_by_key(account, key) else {
+            let Some(entry) = entry_by_key(account, &key) else {
                 api.answer_callback(&cb_id, "", false).await;
                 return Ok(());
             };
@@ -517,28 +643,20 @@ pub async fn handle_callback(
                     .and_then(|name| name.to_str())
                     .unwrap_or("module.py")
                     .to_string();
-                match std::fs::read(&module.file) {
-                    Ok(bytes) => {
-                        let caption =
-                            tf(lang, "help.ui_file_caption", &[("name", &esc(&module.name))]);
-                        match api.send_document(chat_id, &file_name, bytes, &caption).await {
-                            Ok(()) => {
-                                api.answer_callback(&cb_id, &t(lang, "help.toast_file_sent"), false)
-                                    .await;
-                            }
-                            Err(err) => {
-                                let toast = tf(
-                                    lang,
-                                    "help.toast_file_failed",
-                                    &[("error", &err.to_string())],
-                                );
-                                api.answer_callback(&cb_id, &toast, true).await;
-                            }
-                        }
+                let caption = tf(lang, "help.ui_file_caption", &[("name", &esc(&module.name))]);
+                let result =
+                    send_module_file(account, api, scope, &module.file, &file_name, &caption).await;
+                match result {
+                    Ok(()) => {
+                        api.answer_callback(&cb_id, &t(lang, "help.toast_file_sent"), false)
+                            .await;
                     }
                     Err(err) => {
-                        let toast =
-                            tf(lang, "help.toast_file_failed", &[("error", &err.to_string())]);
+                        let toast = tf(
+                            lang,
+                            "help.toast_file_failed",
+                            &[("error", &err.to_string())],
+                        );
                         api.answer_callback(&cb_id, &toast, true).await;
                     }
                 }
@@ -548,15 +666,16 @@ pub async fn handle_callback(
             }
         }
         "u" => {
-            let Some(entry) = entry_by_key(account, key) else {
+            let Some(entry) = entry_by_key(account, &key) else {
                 api.answer_callback(&cb_id, "", false).await;
                 return Ok(());
             };
             if let Some(module) = &entry.heroku {
                 match unload_heroku_module(account, module) {
                     Ok(()) => {
-                        let html = render_home(account);
-                        api.edit_rich_message(chat_id, message_id, &html).await?;
+                        let html = render_home(account, scope);
+                        edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html)
+                            .await?;
                         api.answer_callback(&cb_id, &t(lang, "help.toast_unloaded"), false)
                             .await;
                     }
@@ -577,6 +696,31 @@ pub async fn handle_callback(
         _ => api.answer_callback(&cb_id, "", false).await,
     }
     Ok(())
+}
+
+/// Sends a Heroku module file into the chat where the panel lives.
+async fn send_module_file(
+    account: &AccountRuntime,
+    api: &BotApi,
+    scope: i64,
+    path: &std::path::Path,
+    file_name: &str,
+    caption: &str,
+) -> anyhow::Result<()> {
+    let mut peer = account.panel_peer(scope);
+    if peer.is_none() && scope == account.id {
+        peer = account.tg.self_peer().await.ok();
+    }
+    if let Some(peer) = peer {
+        let plain_caption = caption.replace("<b>", "").replace("</b>", "");
+        account
+            .tg
+            .send_document(peer, path, Some(plain_caption), None)
+            .await?;
+        return Ok(());
+    }
+    let bytes = std::fs::read(path)?;
+    api.send_document(scope, file_name, bytes, caption).await
 }
 
 fn commands_block_html(items: &[(String, String)]) -> String {
@@ -706,27 +850,34 @@ impl HelpModule {
         }
 
         if query.is_empty() {
-            // Interactive panel in the chat with the inline bot when it is running.
-            if ctx.account.bot_api().is_some() {
-                if open_help_panel(&ctx.account).await.is_ok() {
-                    let bot = ctx
-                        .account
-                        .config
-                        .read()
-                        .ok()
-                        .and_then(|cfg| cfg.inline_bot.username.clone())
-                        .unwrap_or_default();
-                    let hint = if bot.is_empty() {
-                        t(lang, "help.panel_sent_plain")
-                    } else {
-                        tf(lang, "help.panel_sent", &[("bot", &format!("@{bot}"))])
-                    };
-                    let text = format!(
-                        "{} {}\n\n{hint}",
-                        theme.icons.module,
-                        t(lang, "help.title")
-                    );
-                    return ctx.reply_text(text).await;
+            // Rich article with rich buttons is posted into this very chat via the inline bot.
+            if ctx.account.bot_api().is_some()
+                && open_help_panel(&ctx.account, ctx.peer, ctx.chat_id)
+                    .await
+                    .is_ok()
+            {
+                return Ok(());
+            }
+        }
+
+        if !query.is_empty() && ctx.account.bot_api().is_some() {
+            let module_key = if let Some(module) = ctx.registry.module_by_name(&query) {
+                Some(format!("n:{}", module.name()))
+            } else {
+                heroku_mods::scan(&ctx.account)
+                    .into_iter()
+                    .find(|module| {
+                        module.name.eq_ignore_ascii_case(&query)
+                            || module.stem.eq_ignore_ascii_case(&query)
+                    })
+                    .map(|module| format!("py:{}", module.stem))
+            };
+            if let Some(key) = module_key {
+                if open_module_panel(&ctx.account, ctx.peer, ctx.chat_id, &key)
+                    .await
+                    .is_ok()
+                {
+                    return Ok(());
                 }
             }
         }

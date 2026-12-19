@@ -41,6 +41,19 @@ pub async fn start(account: Arc<AccountRuntime>) -> Option<Arc<BotApi>> {
                 .unwrap_or("")
                 .to_string();
             info!("inline bot ready: @{name}");
+            match api.set_inline_mode("help").await {
+                Ok(()) => debug!("inline bot: inline mode enabled"),
+                Err(err) => warn!("inline bot: cannot enable inline mode: {err}"),
+            }
+            if username.as_deref().map(str::trim).unwrap_or("").is_empty() && !name.is_empty() {
+                let saved = account.config.write().ok().map(|mut cfg| {
+                    cfg.inline_bot.username = Some(name.clone());
+                    cfg.save(&account.paths.config())
+                });
+                if let Some(Err(err)) = saved {
+                    warn!("inline bot: cannot save username: {err}");
+                }
+            }
             if let Some(username) = username
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
@@ -92,6 +105,13 @@ async fn poll_loop(account: Arc<AccountRuntime>, api: Arc<BotApi>) {
                             crate::builtin::help::handle_callback(&account, &api, query).await
                         {
                             warn!("inline callback failed: {err:#}");
+                        }
+                    }
+                    if let Some(query) = update.get("inline_query") {
+                        if let Err(err) =
+                            crate::builtin::help::handle_inline_query(&account, &api, query).await
+                        {
+                            warn!("inline query failed: {err:#}");
                         }
                     }
                 }

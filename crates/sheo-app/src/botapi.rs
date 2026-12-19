@@ -1,8 +1,9 @@
-//! Minimal Telegram Bot API client used for interactive inline-keyboard UI.
+//! Minimal Telegram Bot API client used for interactive Rich Message UI.
 //!
-//! Messages with callback buttons are sent by the account's own inline bot, exactly like
-//! the reference userbot does: the bot talks to Telegram over HTTPS Bot API, and the userbot
-//! process long-polls `getUpdates` and dispatches `callback_query` updates.
+//! The account's own inline bot answers inline queries with rich articles (`rich_article_result`),
+//! the userbot posts the chosen result into the chat where the command was typed, and the bot
+//! edits the article in place through `editMessageText`/`rich_message` (by `inline_message_id`).
+//! The userbot process long-polls `getUpdates` and dispatches `callback_query`/`inline_query`.
 
 use std::time::Duration;
 
@@ -52,7 +53,7 @@ impl BotApi {
                 json!({
                     "offset": offset,
                     "timeout": timeout_secs,
-                    "allowed_updates": ["callback_query", "message"],
+                    "allowed_updates": ["callback_query", "message", "inline_query"],
                 }),
             )
             .await?;
@@ -159,6 +160,39 @@ impl BotApi {
         Ok(result.get("message_id").and_then(Value::as_i64).unwrap_or(0))
     }
 
+    /// Enables inline mode for the bot (so its results can be sent into any chat by the userbot).
+    pub async fn set_inline_mode(&self, placeholder: &str) -> anyhow::Result<()> {
+        self.call(
+            "setMySettings",
+            json!({
+                "supports_inline_queries": true,
+                "inline_query_placeholder": placeholder,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Answers an inline query with pre-built results.
+    pub async fn answer_inline_query(
+        &self,
+        inline_query_id: &str,
+        results: Value,
+        cache_time: u32,
+    ) -> anyhow::Result<()> {
+        self.call(
+            "answerInlineQuery",
+            json!({
+                "inline_query_id": inline_query_id,
+                "results": results,
+                "cache_time": cache_time,
+                "is_personal": true,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Edits a Rich Message via `editMessageText` with the `rich_message` field.
     pub async fn edit_rich_message(&self, chat_id: i64, message_id: i64, html: &str) -> anyhow::Result<()> {
         let body = json!({
@@ -166,6 +200,23 @@ impl BotApi {
             "message_id": message_id,
             "rich_message": { "html": html },
         });
+        self.edit_rich_body(body).await
+    }
+
+    /// Edits a Rich Message sent through inline mode (`inline_message_id` instead of chat/message).
+    pub async fn edit_rich_inline_message(
+        &self,
+        inline_message_id: &str,
+        html: &str,
+    ) -> anyhow::Result<()> {
+        let body = json!({
+            "inline_message_id": inline_message_id,
+            "rich_message": { "html": html },
+        });
+        self.edit_rich_body(body).await
+    }
+
+    async fn edit_rich_body(&self, body: Value) -> anyhow::Result<()> {
         match self.call("editMessageText", body).await {
             Ok(_) => Ok(()),
             Err(err) => {
@@ -183,6 +234,22 @@ impl BotApi {
             .call("deleteMessage", json!({"chat_id": chat_id, "message_id": message_id}))
             .await;
     }
+}
+
+/// Builds an inline query result that sends a Rich Message article (`InputRichMessageContent`).
+pub fn rich_article_result(id: &str, title: &str, description: &str, html: &str) -> Value {
+    let mut result = json!({
+        "type": "article",
+        "id": id,
+        "title": title,
+        "input_message_content": {
+            "rich_message": { "html": html },
+        },
+    });
+    if !description.is_empty() {
+        result["description"] = json!(description);
+    }
+    result
 }
 
 /// Builds an inline keyboard JSON value from rows of `(text, callback_data)`.

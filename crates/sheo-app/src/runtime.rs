@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,14 @@ impl AccountMeta {
     }
 }
 
+/// Rich article prepared for a pending inline query (userbot asks its bot for this unit).
+#[derive(Clone, Debug)]
+pub struct PendingInline {
+    pub title: String,
+    pub description: String,
+    pub html: String,
+}
+
 /// Live state of a single logged-in account.
 pub struct AccountRuntime {
     pub id: i64,
@@ -50,6 +59,10 @@ pub struct AccountRuntime {
     bot_api: RwLock<Option<Arc<crate::botapi::BotApi>>>,
     /// Edits made by SheoUB itself (e.g. double-prefix escape) that must not re-trigger dispatch.
     ignored_edits: Mutex<std::collections::HashSet<(i64, i32)>>,
+    /// Pending rich articles the inline bot should return for the next inline query token.
+    pending_inline: Mutex<HashMap<String, PendingInline>>,
+    /// Chat peers where interactive panels were sent (for userbot-side file delivery).
+    panel_peers: Mutex<HashMap<i64, PeerRef>>,
 }
 
 impl AccountRuntime {
@@ -78,7 +91,39 @@ impl AccountRuntime {
             botfather: Mutex::new(crate::botfather::BotFatherState::default()),
             bot_api: RwLock::new(None),
             ignored_edits: Mutex::new(std::collections::HashSet::new()),
+            pending_inline: Mutex::new(HashMap::new()),
+            panel_peers: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Registers a rich article that the inline bot will return for `token`.
+    pub fn register_inline_unit(&self, token: String, unit: PendingInline) {
+        if let Ok(mut pending) = self.pending_inline.lock() {
+            if pending.len() >= 128 {
+                pending.clear();
+            }
+            pending.insert(token, unit);
+        }
+    }
+
+    /// Takes (and removes) the pending rich article for an inline query token.
+    pub fn take_inline_unit(&self, token: &str) -> Option<PendingInline> {
+        self.pending_inline.lock().ok()?.remove(token)
+    }
+
+    /// Remembers the peer of a chat where an interactive panel was posted.
+    pub fn remember_panel_peer(&self, chat_id: i64, peer: PeerRef) {
+        if let Ok(mut peers) = self.panel_peers.lock() {
+            if peers.len() >= 128 {
+                peers.clear();
+            }
+            peers.insert(chat_id, peer);
+        }
+    }
+
+    /// Returns a cached peer reference for a chat where a panel was posted.
+    pub fn panel_peer(&self, chat_id: i64) -> Option<PeerRef> {
+        self.panel_peers.lock().ok()?.get(&chat_id).copied()
     }
 
     /// Persistent dedupe: returns `true` when the message was already handled before.
