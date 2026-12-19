@@ -42,6 +42,17 @@ cargo build --release
 `sheo login` попросит код подтверждения и, если включена 2FA, пароль (ввод скрыт).
 Сессия сохраняется в `accounts/<user_id>/session.session`.
 
+Если уже есть готовая сессия Telegram (StringSession из Telethon-ботов), её можно импортировать:
+
+```bash
+sheo import-session "/path/to/phone.session"     # файл со строкой StringSession
+sheo selftest                                     # живая самопроверка команд в «Избранном»
+```
+
+`sheo selftest` по очереди отправляет `.ping`, `.calc`, `.id`, `.info`, `.settings`, `.modules`,
+`.help`, переключение языка, префикс в русской раскладке и экранирование `..команда`,
+проверяет ответы и удаляет тестовые сообщения (`--keep` — не удалять).
+
 ## Запуск в Docker на сервере
 
 ```bash

@@ -220,6 +220,16 @@ impl AccountClient {
         Ok(())
     }
 
+    /// Returns a peer reference for the logged-in account itself (Saved Messages).
+    pub async fn self_peer(&self) -> anyhow::Result<PeerRef> {
+        let user = self.client.get_me().await?;
+        let peer = user
+            .to_ref()
+            .await
+            .map_err(|err| anyhow::anyhow!("cannot build self peer ref: {err}"))?;
+        peer.ok_or_else(|| anyhow::anyhow!("self peer reference is missing"))
+    }
+
     /// Resolves `@username` (with or without the leading `@`) into a peer reference.
     pub async fn resolve_username(&self, username: &str) -> anyhow::Result<Option<PeerRef>> {
         let username = username.trim_start_matches('@');
@@ -238,6 +248,64 @@ impl AccountClient {
 pub enum SubmitCodeOutcome {
     SignedIn(TlUser),
     PasswordRequired(PasswordToken),
+}
+
+/// Decodes a Telethon `StringSession` (`"1" + base64url(dc_id + 256-byte auth key)`).
+///
+/// The same format is used by many Python userbots to store an already authorized session.
+pub fn decode_string_session(input: &str) -> anyhow::Result<(i32, [u8; 256])> {
+    use base64::Engine;
+    let raw = input.trim();
+    let body = raw
+        .strip_prefix('1')
+        .ok_or_else(|| anyhow::anyhow!("unsupported session string: expected leading `1`"))?;
+    let cleaned = body.trim_end_matches('=');
+    let data = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(cleaned.as_bytes())
+        .map_err(|err| anyhow::anyhow!("session string is not valid base64: {err}"))?;
+    if data.len() < 257 {
+        anyhow::bail!("session string is too short: {} bytes", data.len());
+    }
+    let dc_id = data[0] as i32;
+    if !(1..=5).contains(&dc_id) {
+        anyhow::bail!("unsupported datacenter id {dc_id}");
+    }
+    let mut auth_key = [0u8; 256];
+    auth_key.copy_from_slice(&data[1..257]);
+    Ok((dc_id, auth_key))
+}
+
+/// Imports a Telethon `StringSession` into a grammers SQLite session file.
+///
+/// Returns the datacenter id the account is bound to.
+pub async fn import_string_session(session_string: &str, target_path: &Path) -> anyhow::Result<i32> {
+    use grammers_session::Session as _;
+
+    let (dc_id, auth_key) = decode_string_session(session_string)?;
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let session = SqliteSession::open(target_path)
+        .await
+        .map_err(|err| anyhow::anyhow!("cannot open session file: {err}"))?;
+
+    let defaults = grammers_session::SessionData::default();
+    let mut option = defaults
+        .dc_options
+        .get(&dc_id)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("unknown datacenter {dc_id}"))?;
+    option.auth_key = Some(auth_key);
+
+    session
+        .set_home_dc_id(dc_id)
+        .await
+        .map_err(|err| anyhow::anyhow!("cannot set home dc: {err}"))?;
+    session
+        .set_dc_option(&option)
+        .await
+        .map_err(|err| anyhow::anyhow!("cannot store dc option: {err}"))?;
+    Ok(dc_id)
 }
 
 /// Extracts the numeric user id of the message author.
@@ -377,4 +445,61 @@ pub fn log_login_ok(user: &TlUser) {
         user.username.as_deref().map(|u| format!("@{u}, ")).unwrap_or_default(),
         user.id
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_string_session(dc_id: u8, key: &[u8; 256]) -> String {
+        use base64::Engine;
+        let mut bytes = Vec::with_capacity(257);
+        bytes.push(dc_id);
+        bytes.extend_from_slice(key);
+        format!(
+            "1{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+        )
+    }
+
+    #[test]
+    fn decodes_telethon_string_session() {
+        let key = [7u8; 256];
+        let session = make_string_session(5, &key);
+        let (dc_id, decoded) = decode_string_session(&session).unwrap();
+        assert_eq!(dc_id, 5);
+        assert_eq!(decoded, key);
+    }
+
+    #[test]
+    fn rejects_broken_string_sessions() {
+        assert!(decode_string_session("2abcdef").is_err());
+        assert!(decode_string_session("1short").is_err());
+        let key = [1u8; 256];
+        let bad_dc = make_string_session(9, &key);
+        assert!(decode_string_session(&bad_dc).is_err());
+    }
+
+    #[tokio::test]
+    async fn imports_string_session_into_sqlite_session() {
+        use grammers_session::Session as _;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sheo-session-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("imported.session");
+        let key = [42u8; 256];
+        let session = make_string_session(5, &key);
+        let dc_id = import_string_session(&session, &path).await.unwrap();
+        assert_eq!(dc_id, 5);
+
+        let opened = SqliteSession::open(&path).await.unwrap();
+        assert_eq!(opened.home_dc_id().unwrap(), 5);
+        let option = opened.dc_option(5).unwrap().unwrap();
+        assert_eq!(option.auth_key, Some(key));
+        drop(opened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
