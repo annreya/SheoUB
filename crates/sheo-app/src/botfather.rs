@@ -136,8 +136,12 @@ pub async fn handle_incoming(
     match stage {
         Stage::Idle => Ok(()),
         Stage::WaitName => {
-            if refused && text.contains("too many") {
-                warn!("inline bot auto-create: BotFather refused: {}", truncate(&raw_text, 160));
+            // Spamban or the 20-bot limit: BotFather will not create a bot for this account.
+            if refused || text.contains("cannot create new bots") || text.contains("20") {
+                warn!(
+                    "inline bot auto-create: BotFather refused to create a bot: {}",
+                    truncate(&raw_text, 160)
+                );
                 reset(account);
                 return Ok(());
             }

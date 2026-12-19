@@ -2,6 +2,56 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 
+/// Russian keyboard layout rows used for layout-agnostic prefix matching.
+const LAYOUT_RU: &str = "ёйцукенгшщзхъфывапролджэячсмитьбю.Ё\"№;%:?ЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭ/ЯЧСМИТЬБЮ,";
+/// English keyboard layout rows (same length as [`LAYOUT_RU`]).
+const LAYOUT_EN: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,./~@#$%^&QWERTYUIOP{}ASDFGHJKL:\"|ZXCVBNM<>?";
+
+/// Translates characters between Russian and English keyboard layouts.
+///
+/// For example `ю` becomes `.` and `.` becomes `ю`, so a user who forgot to switch
+/// the layout can still type a command.
+pub fn layout_translate(text: &str) -> String {
+    let ru: Vec<char> = LAYOUT_RU.chars().collect();
+    let en: Vec<char> = LAYOUT_EN.chars().collect();
+    text.chars()
+        .map(|ch| {
+            // English letters are checked first: punctuation present in both rows
+            // (`.`, `,`) must behave like the original `str.maketrans(en+ru)` table,
+            // where the second half overrides the first.
+            if let Some(index) = en.iter().position(|item| *item == ch) {
+                ru.get(index).copied().unwrap_or(ch)
+            } else if let Some(index) = ru.iter().position(|item| *item == ch) {
+                en.get(index).copied().unwrap_or(ch)
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+/// Finds which of the configured prefixes starts the text.
+///
+/// Longer prefixes take priority. If none matches literally, the text is compared
+/// against the layout-translated prefixes; the flag tells whether the caller should
+/// translate the whole message with [`layout_translate`] before parsing it.
+pub fn match_prefix(text: &str, prefixes: &[String]) -> Option<(String, bool)> {
+    let mut ordered: Vec<&String> = prefixes.iter().filter(|prefix| !prefix.is_empty()).collect();
+    ordered.sort_by_key(|prefix| std::cmp::Reverse(prefix.chars().count()));
+    for prefix in &ordered {
+        if text.starts_with(prefix.as_str()) {
+            return Some(((*prefix).clone(), false));
+        }
+    }
+    for prefix in &ordered {
+        let translated = layout_translate(prefix);
+        if !translated.is_empty() && text.starts_with(&translated) {
+            return Some(((*prefix).clone(), true));
+        }
+    }
+    None
+}
+
 /// Escapes text for inclusion in HTML content.
 pub fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
@@ -172,6 +222,28 @@ mod tests {
     fn random_tokens_have_requested_length() {
         assert_eq!(random_token(12).len(), 12);
         assert!(random_id() >= 0);
+    }
+
+    #[test]
+    fn translates_keyboard_layout() {
+        assert_eq!(layout_translate("ю"), ".");
+        assert_eq!(layout_translate("."), "ю");
+        assert_eq!(layout_translate("юру"), ".he");
+        assert_eq!(layout_translate("привет"), "ghbdtn");
+    }
+
+    #[test]
+    fn matches_prefix_directly_and_with_wrong_layout() {
+        let prefixes = vec![".".to_string()];
+        assert_eq!(match_prefix(".help", &prefixes), Some((".".to_string(), false)));
+        assert_eq!(match_prefix("юhelp", &prefixes), Some((".".to_string(), true)));
+        assert!(match_prefix("help", &prefixes).is_none());
+
+        let multi = vec!["..".to_string(), ".".to_string()];
+        let (prefix, switched) = match_prefix("..help", &multi).unwrap();
+        assert_eq!(prefix, "..");
+        assert!(!switched);
+        assert!(match_prefix("", &prefixes).is_none());
     }
 
     #[test]

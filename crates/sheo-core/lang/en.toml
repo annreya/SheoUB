@@ -23,6 +23,8 @@ usage = "Usage"
 aliases = "Aliases"
 field = "Field"
 value = "Value"
+module_commands = "Module commands:"
+no_commands = "This module has no commands."
 footer = "Details: {prefix}help <command>"
 
 [ping]

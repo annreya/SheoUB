@@ -2,6 +2,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use grammers_client::update::Update;
+use sheo_core::util::{layout_translate, match_prefix};
 use sheo_core::{AppPaths, Config, Lang, Store, tf};
 use sheo_tl::{AccountClient, message_text};
 use tracing::{error, info, warn};
@@ -71,7 +72,15 @@ pub async fn run_account(
 pub async fn handle_update(account: &Arc<AccountRuntime>, update: Update) -> anyhow::Result<()> {
     match update {
         Update::NewMessage(message) => handle_new_message(account, &message).await,
-        Update::MessageEdited(message) => handle_new_message(account, &message).await,
+        Update::MessageEdited(message) => {
+            // Skip edits SheoUB made itself (e.g. the double-prefix escape), otherwise
+            // the edited text would immediately be executed as a command.
+            let chat = sheo_tl::chat_id(&message.peer_id()).unwrap_or_default();
+            if account.take_ignored_edit(chat, message.id()) {
+                return Ok(());
+            }
+            handle_new_message(account, &message).await
+        }
         _ => Ok(()),
     }
 }
@@ -86,31 +95,91 @@ async fn handle_new_message(
         return Ok(());
     }
 
-    let text = message_text(message);
-    if text.is_empty() {
+    // Messages sent through inline bots are never commands (same rule as classic userbots).
+    if message.via_bot_id().is_some() {
         return Ok(());
     }
 
-    let trimmed = text.trim_start();
-    let prefix = account.prefix();
-    let mut matched_prefix: Option<char> = None;
-    for ch in prefix.chars() {
-        if trimmed.starts_with(ch) {
-            matched_prefix = Some(ch);
-            break;
-        }
+    let original_text = message_text(message);
+    if original_text.is_empty() {
+        return Ok(());
     }
-    let Some(prefix_char) = matched_prefix else {
+
+    let outgoing = message.outgoing();
+    let prefixes = vec![account.prefix()];
+    let Some((matched_prefix, switched_layout)) = match_prefix(&original_text, &prefixes) else {
         return Ok(());
     };
 
-    let body = trimmed[prefix_char.len_utf8()..].trim_start();
-    let mut split = body.splitn(2, char::is_whitespace);
-    let invoked = split.next().unwrap_or("").to_lowercase();
+    // Escaping trick: an outgoing message that starts with a doubled prefix followed by a
+    // known command (e.g. `..help`) is edited to a single-prefix text and is not executed.
+    if outgoing {
+        let doubled = format!("{matched_prefix}{matched_prefix}");
+        if original_text.starts_with(&doubled)
+            && original_text.chars().count() > doubled.chars().count()
+        {
+            let remainder = &original_text[doubled.len()..];
+            let candidate = remainder
+                .trim_start()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .split('@')
+                .next()
+                .unwrap_or("")
+                .to_lowercase();
+            if !candidate.is_empty() && account.registry.find(&candidate).is_some() {
+                let new_text = original_text[matched_prefix.len()..].to_string();
+                if let Some(peer) = message.peer_ref().await.ok().flatten() {
+                    let chat = sheo_tl::chat_id(&message.peer_id()).unwrap_or_default();
+                    account.mark_ignored_edit(chat, message.id());
+                    if let Err(err) = account.tg.edit_text(peer, message.id(), new_text).await {
+                        warn!("double-prefix escape edit failed: {err}");
+                    }
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    // If the prefix was typed on the wrong keyboard layout, translate the whole message.
+    let working: String = if switched_layout {
+        layout_translate(&original_text)
+    } else {
+        original_text.clone()
+    };
+    let after_prefix: String = working
+        .chars()
+        .skip(matched_prefix.chars().count())
+        .collect();
+    let after_prefix = after_prefix.trim();
+    if after_prefix.is_empty() {
+        return Ok(());
+    }
+
+    let mut split = after_prefix.splitn(2, char::is_whitespace);
+    let raw_command = split.next().unwrap_or("");
+    let mut tag_split = raw_command.splitn(2, '@');
+    let invoked = tag_split.next().unwrap_or("").to_lowercase();
+    let tag = tag_split.next();
+    let args = split.next().unwrap_or("").trim().to_string();
+
     if invoked.is_empty() {
         return Ok(());
     }
-    let args = split.next().unwrap_or("").trim().to_string();
+
+    // `command@me` works only for outgoing messages, `command@own_username` for any
+    // message; any other tag addresses a different account and must be ignored.
+    if let Some(tag) = tag {
+        let tag = tag.to_lowercase();
+        if tag == "me" {
+            if !outgoing {
+                return Ok(());
+            }
+        } else if !account.usernames().iter().any(|name| name == &tag) {
+            return Ok(());
+        }
+    }
 
     let Some(command) = account.registry.find(&invoked) else {
         return Ok(());
@@ -123,7 +192,7 @@ async fn handle_new_message(
 
     // The owner is the logged-in account itself. Outgoing messages always belong to the owner.
     let owner_id = account.id;
-    let sender_id = if message.outgoing() {
+    let sender_id = if outgoing {
         owner_id
     } else {
         match sheo_tl::sender_user_id(message) {
@@ -158,7 +227,7 @@ async fn handle_new_message(
         command: command.def.name,
         invoked_as: invoked,
         args,
-        raw_text: text,
+        raw_text: original_text,
         peer,
         chat_id: chat,
         message_id: message.id(),

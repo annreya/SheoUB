@@ -23,6 +23,8 @@ usage = "Использование"
 aliases = "Синонимы"
 field = "Поле"
 value = "Значение"
+module_commands = "Команды модуля:"
+no_commands = "У этого модуля нет команд."
 footer = "Подробнее: {prefix}help <команда>"
 
 [ping]

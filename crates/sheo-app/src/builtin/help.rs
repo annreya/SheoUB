@@ -38,6 +38,40 @@ impl Module for HelpModule {
             .to_lowercase();
 
         if !query.is_empty() {
+            // `help <module>` shows everything the module can do.
+            if let Some(module) = ctx.registry.module_by_name(&query) {
+                let commands = ctx.registry.commands_of(module.name());
+                let mut page = Page::new()
+                    .h2(format!(
+                        "{} {} — {}",
+                        theme.icons.module,
+                        module.name(),
+                        t(lang, module.description_key())
+                    ))
+                    .p(t(lang, module.description_key()));
+                if commands.is_empty() {
+                    page = page.p(t(lang, "help.no_commands"));
+                } else {
+                    let mut items = Vec::new();
+                    for command in commands {
+                        let usage = command
+                            .def
+                            .usage
+                            .map(|u| format!(" {u}"))
+                            .unwrap_or_default();
+                        items.push(format!(
+                            "{main_prefix}{}{usage} — {}",
+                            command.def.name,
+                            t(lang, command.def.description_key)
+                        ));
+                    }
+                    page = page
+                        .p(t(lang, "help.module_commands"))
+                        .list(items);
+                }
+                return ctx.reply_page(page).await;
+            }
+
             let Some(command) = ctx.registry.find(&query) else {
                 let page = Page::new()
                     .h2(format!("{} {}", theme.icons.warn, t(lang, "help.not_found_title")))

@@ -44,6 +44,8 @@ pub struct AccountRuntime {
     pub registry: Arc<Registry>,
     pub started_at: Instant,
     pub botfather: Mutex<crate::botfather::BotFatherState>,
+    /// Edits made by SheoUB itself (e.g. double-prefix escape) that must not re-trigger dispatch.
+    ignored_edits: Mutex<std::collections::HashSet<(i64, i32)>>,
 }
 
 impl AccountRuntime {
@@ -66,7 +68,35 @@ impl AccountRuntime {
             registry,
             started_at: Instant::now(),
             botfather: Mutex::new(crate::botfather::BotFatherState::default()),
+            ignored_edits: Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    /// Remembers an edit performed by SheoUB so the resulting update is skipped.
+    pub fn mark_ignored_edit(&self, chat_id: i64, message_id: i32) {
+        if let Ok(mut set) = self.ignored_edits.lock() {
+            if set.len() > 512 {
+                set.clear();
+            }
+            set.insert((chat_id, message_id));
+        }
+    }
+
+    /// Returns `true` (and forgets the entry) when the edit was made by SheoUB itself.
+    pub fn take_ignored_edit(&self, chat_id: i64, message_id: i32) -> bool {
+        match self.ignored_edits.lock() {
+            Ok(mut set) => set.remove(&(chat_id, message_id)),
+            Err(_) => false,
+        }
+    }
+
+    /// Own usernames (used for the `command@username` tag syntax).
+    pub fn usernames(&self) -> Vec<String> {
+        self.user
+            .username
+            .as_deref()
+            .map(|name| vec![name.to_lowercase()])
+            .unwrap_or_default()
     }
 
     pub fn uptime(&self) -> Duration {
@@ -86,8 +116,8 @@ impl AccountRuntime {
         }
     }
 
-    /// Current command prefix(es): per-account override, then global config.
-    /// Every character of the returned string is treated as a separate prefix.
+    /// Current command prefix: per-account override, then global config.
+    /// The whole string is matched as one prefix (like `command_prefix` in Heroku).
     pub fn prefix(&self) -> String {
         let override_prefix: Option<String> = self
             .store
