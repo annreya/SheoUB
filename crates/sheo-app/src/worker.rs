@@ -107,11 +107,16 @@ async fn handle_new_message(
         return Ok(());
     }
 
-    let outgoing = message.outgoing();
+    // In Saved Messages the `out` flag may be cleared by the server, so messages written
+    // by the account owner are detected by sender id as well.
+    let owner_id = account.id;
+    let outgoing = message.outgoing() || sheo_tl::sender_user_id(message) == Some(owner_id);
     let prefixes = vec![account.prefix()];
     let Some((matched_prefix, switched_layout)) = match_prefix(&original_text, &prefixes) else {
+        tracing::debug!("no prefix match for message text {original_text:?}");
         return Ok(());
     };
+    tracing::debug!("prefix matched: {matched_prefix:?} layout_switched={switched_layout}");
 
     // Escaping trick: an outgoing message that starts with a doubled prefix followed by a
     // known command (e.g. `..help`) is edited to a single-prefix text and is not executed.
@@ -184,16 +189,18 @@ async fn handle_new_message(
     }
 
     let Some(command) = account.registry.find(&invoked) else {
+        tracing::debug!("unknown command: {invoked:?}");
         return Ok(());
     };
+    tracing::debug!("command found: {} (outgoing={outgoing})", command.def.name);
 
     // Disabled modules are completely silent.
     if account.is_module_disabled(command.module.name()) {
+        tracing::debug!("module {} is disabled", command.module.name());
         return Ok(());
     }
 
     // The owner is the logged-in account itself. Outgoing messages always belong to the owner.
-    let owner_id = account.id;
     let sender_id = if outgoing {
         owner_id
     } else {
@@ -214,6 +221,10 @@ async fn handle_new_message(
 
     let sudo = account.sudo_list();
     if !command.def.permission.allows(sender_id, owner_id, &sudo) {
+        tracing::debug!(
+            "permission denied for command {}: sender={sender_id} owner={owner_id}",
+            command.def.name
+        );
         return Ok(());
     }
 

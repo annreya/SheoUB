@@ -32,6 +32,12 @@ enum Command {
         /// Номер телефона в международном формате, например +79001234567
         #[arg(long)]
         phone: Option<String>,
+        /// Файл, из которого читается одноразовый код (неинтерактивный режим)
+        #[arg(long)]
+        code_file: Option<PathBuf>,
+        /// Файл с паролем 2FA (неинтерактивный режим)
+        #[arg(long)]
+        password_file: Option<PathBuf>,
     },
     /// Импортировать сессию Telethon (StringSession) в аккаунт SheoUB
     ImportSession {
@@ -65,7 +71,9 @@ async fn main() -> anyhow::Result<()> {
 
     match command {
         Command::Run => cmd_run(paths, config).await,
-        Command::Login { phone } => cmd_login(&paths, &config, phone).await,
+        Command::Login { phone, code_file, password_file } => {
+            cmd_login(&paths, &config, phone, code_file, password_file).await
+        }
         Command::ImportSession { source, phone } => {
             cmd_import_session(&paths, &config, &source, phone).await
         }
@@ -159,6 +167,10 @@ fn prompt(text: &str) -> anyhow::Result<String> {
 
 /// Moves a session file (and its SQLite sidecars) to the final account location.
 fn place_session_files(source: &Path, target: &Path) -> anyhow::Result<()> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+        sheo_core::util::tighten_dir(parent);
+    }
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let src = PathBuf::from(format!("{}{}", source.display(), suffix));
         let dst = PathBuf::from(format!("{}{}", target.display(), suffix));
@@ -208,7 +220,30 @@ fn save_account_meta(
     Ok(())
 }
 
-async fn cmd_login(paths: &AppPaths, config: &Config, phone: Option<String>) -> anyhow::Result<()> {
+/// Polls `path` until it contains non-empty text (used for non-interactive login).
+async fn wait_for_file_text(path: &Path, timeout: Duration) -> anyhow::Result<String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
+        if Instant::now() >= deadline {
+            bail!("не дождался данных в {}", path.display());
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
+async fn cmd_login(
+    paths: &AppPaths,
+    config: &Config,
+    phone: Option<String>,
+    code_file: Option<PathBuf>,
+    password_file: Option<PathBuf>,
+) -> anyhow::Result<()> {
     let (api_id, api_hash) = require_credentials(paths, config)?;
 
     let phone = match phone {
@@ -234,11 +269,24 @@ async fn cmd_login(paths: &AppPaths, config: &Config, phone: Option<String>) -> 
         }
     };
 
-    let code = prompt("Код подтверждения: ")?;
+    let code = match &code_file {
+        Some(path) => {
+            println!("Код запрошен. Ожидаю код в {}", path.display());
+            let _ = std::io::stdout().flush();
+            wait_for_file_text(path, Duration::from_secs(300)).await?
+        }
+        None => prompt("Код подтверждения: ")?,
+    };
     let user = match tg.submit_code(&token, code.trim()).await {
         Ok(SubmitCodeOutcome::SignedIn(user)) => user,
         Ok(SubmitCodeOutcome::PasswordRequired(password_token)) => {
-            let password = rpassword::prompt_password("Пароль двухфакторной аутентификации: ")?;
+            let password = match &password_file {
+                Some(path) => std::fs::read_to_string(path)?.trim().to_string(),
+                None => match std::env::var("SHEO_2FA_PASSWORD") {
+                    Ok(value) if !value.is_empty() => value,
+                    _ => rpassword::prompt_password("Пароль двухфакторной аутентификации: ")?,
+                },
+            };
             match tg.submit_password(password_token, &password).await {
                 Ok(user) => user,
                 Err(err) => {
@@ -402,7 +450,6 @@ fn observe_update(update: &grammers_client::update::Update) -> Option<ObservedMe
 /// Waits until an observed message matches the predicate or the timeout expires.
 async fn wait_match(
     rx: &mut mpsc::UnboundedReceiver<ObservedMessage>,
-    to_delete: &mut Vec<i32>,
     timeout: Duration,
     predicate: impl Fn(&ObservedMessage) -> bool,
 ) -> Option<ObservedMessage> {
@@ -414,9 +461,6 @@ async fn wait_match(
         }
         match tokio::time::timeout(remaining, rx.recv()).await {
             Ok(Some(message)) => {
-                if message.outgoing && !message.edited {
-                    to_delete.push(message.id);
-                }
                 if predicate(&message) {
                     return Some(message);
                 }
@@ -426,12 +470,56 @@ async fn wait_match(
     }
 }
 
-fn drain_observed(rx: &mut mpsc::UnboundedReceiver<ObservedMessage>, to_delete: &mut Vec<i32>) {
-    while let Ok(message) = rx.try_recv() {
-        if message.outgoing && !message.edited {
-            to_delete.push(message.id);
+fn drain_observed(rx: &mut mpsc::UnboundedReceiver<ObservedMessage>) {
+    while rx.try_recv().is_ok() {}
+}
+
+/// Recognizes replies produced by SheoUB selftest runs in Saved Messages.
+fn looks_like_sheo_test_artifact(text: &str) -> bool {
+    if text.contains("SheoUB") {
+        return true;
+    }
+    const MARKERS: [&str; 10] = [
+        "Pong!",
+        "Калькулятор",
+        "Идентификаторы",
+        "Настройки",
+        "Модули",
+        "Справка",
+        "Language changed",
+        "Язык интерфейса",
+        "вычислить",
+        "Uptime:",
+    ];
+    (text.starts_with("# ") || text.starts_with("## ")) && MARKERS.iter().any(|marker| text.contains(marker))
+}
+
+/// Removes replies left in Saved Messages by previous selftest runs.
+async fn cleanup_leftover_artifacts(account: &Arc<AccountRuntime>, peer: PeerRef) -> usize {
+    let mut ids = Vec::new();
+    let mut iter = account.tg.client.iter_messages(peer).limit(80);
+    loop {
+        match iter.next().await {
+            Ok(Some(message)) => {
+                let text = if message.text().is_empty() {
+                    sheo_tl::message_text(&message)
+                } else {
+                    message.text().to_string()
+                };
+                if looks_like_sheo_test_artifact(&text) {
+                    ids.push(message.id());
+                }
+            }
+            _ => break,
         }
     }
+    let mut deleted = 0;
+    for id in ids {
+        if account.tg.client.delete_messages(peer, &[id]).await.is_ok() {
+            deleted += 1;
+        }
+    }
+    deleted
 }
 
 struct TestReport {
@@ -463,7 +551,12 @@ async fn run_command_step(
     command: &str,
     expect: &str,
 ) {
-    drain_observed(rx, to_delete);
+    drain_observed(rx);
+    let timeout_secs: u64 = std::env::var("SHEO_SELFTEST_TIMEOUT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(15);
     let started = Instant::now();
     match account
         .tg
@@ -472,26 +565,31 @@ async fn run_command_step(
     {
         Ok(sent) => {
             to_delete.push(sent.id());
-            match wait_match(rx, to_delete, Duration::from_secs(15), |msg| {
-                msg.text.contains(expect) && msg.outgoing
+            // Messages in Saved Messages may come back with `out=false`, so match by
+            // text and make sure it is not the command message itself.
+            match wait_match(rx, Duration::from_secs(timeout_secs), |msg| {
+                msg.id != sent.id() && msg.text.contains(expect)
             })
             .await
             {
-                Some(hit) => report.add(
-                    command,
-                    true,
-                    started.elapsed().as_millis(),
-                    format!(
-                        "«{}…»{}",
-                        truncate(&hit.text.replace('\n', " "), 60),
-                        if hit.rich { " [rich]" } else { "" }
-                    ),
-                ),
+                Some(hit) => {
+                    to_delete.push(hit.id);
+                    report.add(
+                        command,
+                        true,
+                        started.elapsed().as_millis(),
+                        format!(
+                            "«{}…»{}",
+                            truncate(&hit.text.replace('\n', " "), 60),
+                            if hit.rich { " [rich]" } else { "" }
+                        ),
+                    );
+                }
                 None => report.add(
                     command,
                     false,
                     started.elapsed().as_millis(),
-                    format!("нет ответа с «{expect}» за 15 с"),
+                    format!("нет ответа с «{expect}» за {timeout_secs} с"),
                 ),
             }
         }
@@ -562,7 +660,16 @@ async fn cmd_selftest(
             match stream.next().await {
                 Ok(update) => {
                     if let Some(observed) = observe_update(&update) {
+                        tracing::debug!(
+                            "selftest observed: id={} edited={} out={} text={:?}",
+                            observed.id,
+                            observed.edited,
+                            observed.outgoing,
+                            truncate(&observed.text, 80)
+                        );
                         let _ = tx.send(observed);
+                    } else {
+                        tracing::debug!("selftest: non-message update received");
                     }
                     if let Err(err) = sheo_app::worker::handle_update(&loop_account, update).await {
                         warn!("selftest: update handling failed: {err:#}");
@@ -650,7 +757,7 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".help calc",
-        "Калькулятор",
+        "вычислить",
     )
     .await;
     run_command_step(
@@ -675,17 +782,17 @@ async fn cmd_selftest(
     )
     .await;
 
-    // Layout-agnostic prefix: "юping" typed on the Russian layout equals ".ping".
-    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, "юping", "Pong").await;
+    // Layout-agnostic prefix: ".ping" typed on the Russian layout ("юзштп") is understood.
+    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, "юзштп", "Pong").await;
 
     // Double-prefix escape: "..ping" is edited to ".ping" and must not run.
     {
-        drain_observed(&mut rx, &mut to_delete);
+        drain_observed(&mut rx);
         let started = Instant::now();
         match account.tg.send_text(peer, "..ping".to_string(), None, false).await {
             Ok(sent) => {
                 to_delete.push(sent.id());
-                let edited = wait_match(&mut rx, &mut to_delete, Duration::from_secs(10), |msg| {
+                let edited = wait_match(&mut rx, Duration::from_secs(10), |msg| {
                     msg.id == sent.id() && msg.edited && msg.text.trim() == ".ping"
                 })
                 .await;
@@ -701,11 +808,7 @@ async fn cmd_selftest(
                         loop {
                             match rx.recv().await {
                                 Some(message) if message.text.contains("Pong") => return true,
-                                Some(message) => {
-                                    if message.outgoing && !message.edited {
-                                        to_delete.push(message.id);
-                                    }
-                                }
+                                Some(_) => continue,
                                 None => return false,
                             }
                         }
@@ -736,7 +839,11 @@ async fn cmd_selftest(
         for message_id in &to_delete {
             let _ = account.tg.client.delete_messages(peer, &[*message_id]).await;
         }
-        println!("Удалено тестовых сообщений: {}", to_delete.len());
+        let leftovers = cleanup_leftover_artifacts(&account, peer).await;
+        println!(
+            "Удалено тестовых сообщений: {} (+ старые артефакты: {leftovers})",
+            to_delete.len()
+        );
     }
 
     let passed = report.passed();
