@@ -145,6 +145,39 @@ impl BotApi {
         Ok(())
     }
 
+    /// Sends a Rich Message (article with blocks) via Bot API `sendRichMessage`.
+    pub async fn send_rich_message(&self, chat_id: i64, html: &str) -> anyhow::Result<i64> {
+        let result = self
+            .call(
+                "sendRichMessage",
+                json!({
+                    "chat_id": chat_id,
+                    "rich_message": { "html": html },
+                }),
+            )
+            .await?;
+        Ok(result.get("message_id").and_then(Value::as_i64).unwrap_or(0))
+    }
+
+    /// Edits a Rich Message via `editMessageText` with the `rich_message` field.
+    pub async fn edit_rich_message(&self, chat_id: i64, message_id: i64, html: &str) -> anyhow::Result<()> {
+        let body = json!({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "rich_message": { "html": html },
+        });
+        match self.call("editMessageText", body).await {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                if err.to_string().contains("message is not modified") {
+                    Ok(())
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
     pub async fn delete_message(&self, chat_id: i64, message_id: i64) {
         let _ = self
             .call("deleteMessage", json!({"chat_id": chat_id, "message_id": message_id}))
@@ -168,4 +201,40 @@ pub fn keyboard(rows: Vec<Vec<(String, String)>>) -> Value {
 /// Escapes text for Telegram HTML parse mode.
 pub fn esc(value: &str) -> String {
     sheo_core::util::escape_html(value)
+}
+
+/// Encodes callback data the way Rich HTML `<tg-button data="…">` expects it.
+pub fn rich_button_data(data: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE.encode(data.as_bytes())
+}
+
+/// Builds a Rich HTML `<tg-button-row>` of callback buttons from `(label, data)` pairs.
+pub fn rich_button_row(buttons: &[(String, String)]) -> String {
+    let items: Vec<String> = buttons
+        .iter()
+        .map(|(label, data)| {
+            format!(
+                "<tg-button type=\"callback_data\" data=\"{}\">{}</tg-button>",
+                rich_button_data(data),
+                esc(label)
+            )
+        })
+        .collect();
+    format!("<tg-button-row>{}</tg-button-row>", items.join(""))
+}
+
+/// Builds a Rich HTML `<tg-button-row align="…">` from `(label, url)` pairs.
+pub fn rich_url_row(align: &str, buttons: &[(String, String)]) -> String {
+    let items: Vec<String> = buttons
+        .iter()
+        .map(|(label, url)| {
+            format!(
+                "<tg-button type=\"url\" url=\"{}\">{}</tg-button>",
+                sheo_core::util::escape_attr(url),
+                esc(label)
+            )
+        })
+        .collect();
+    format!("<tg-button-row align=\"{align}\">{}</tg-button-row>", items.join(""))
 }

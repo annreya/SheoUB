@@ -43,6 +43,8 @@ pub struct AccountRuntime {
     pub store: Mutex<Store>,
     pub registry: Arc<Registry>,
     pub started_at: Instant,
+    /// Wall-clock start time (Unix seconds): updates older than this are stale queue replays.
+    pub started_unix: i64,
     pub botfather: Mutex<crate::botfather::BotFatherState>,
     /// Bot API client of the inline bot (used for interactive inline-keyboard UI).
     bot_api: RwLock<Option<Arc<crate::botapi::BotApi>>>,
@@ -69,10 +71,37 @@ impl AccountRuntime {
             store: Mutex::new(store),
             registry,
             started_at: Instant::now(),
+            started_unix: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
             botfather: Mutex::new(crate::botfather::BotFatherState::default()),
             bot_api: RwLock::new(None),
             ignored_edits: Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    /// Persistent dedupe: returns `true` when the message was already handled before.
+    ///
+    /// Answered messages are remembered in the account store (ring buffer of the last 4000
+    /// ids), so even an update replay cannot trigger the same command twice.
+    pub fn is_duplicate_message(&self, chat_id: i64, message_id: i32) -> bool {
+        let marker = format!("{chat_id}:{message_id}");
+        let Ok(mut store) = self.store.lock() else {
+            return false;
+        };
+        let mut seen: Vec<String> = store.get("runtime.seen").unwrap_or_default();
+        if seen.iter().any(|item| item == &marker) {
+            return true;
+        }
+        seen.push(marker);
+        if seen.len() > 4000 {
+            let overflow = seen.len() - 4000;
+            seen.drain(0..overflow);
+        }
+        let _ = store.set("runtime.seen", &seen);
+        let _ = store.save();
+        false
     }
 
     /// Stores the inline-bot API client once the bot has been started.

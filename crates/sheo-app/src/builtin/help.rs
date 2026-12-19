@@ -1,8 +1,9 @@
-//! Help: textual reference plus an interactive Bot API panel with module buttons.
+//! Help: textual reference plus an interactive Rich Message article with module buttons.
 //!
-//! The interactive panel mirrors the reference userbot's inline forms: the account's inline
-//! bot sends a message with inline-keyboard buttons, and the callback queries are handled
-//! by [`handle_callback`]. Module card actions: send file (Heroku modules), hide/show in help,
+//! The panel is a Bot API Rich Message (`sendRichMessage`): an article with headings,
+//! paragraphs, `<details>` blocks and `<tg-button-row>` rich buttons. Callback queries
+//! (URL-safe base64 `data`) are handled by [`handle_callback`], which edits the article
+//! in place. Module card actions: send file (Heroku modules), hide/show in help,
 //! enable/disable and unload (Heroku modules).
 
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use sheo_core::util::truncate;
 use sheo_core::{Permission, t, tf};
 use sheo_ui::{Block, Button, Page};
 
-use crate::botapi::{BotApi, esc, keyboard};
+use crate::botapi::{BotApi, esc, rich_button_row};
 use crate::heroku_mods::{self, HModule};
 use crate::registry::{CommandContext, CommandDef, Module};
 use crate::runtime::AccountRuntime;
@@ -153,33 +154,44 @@ fn unloaded_count(account: &AccountRuntime) -> usize {
         .unwrap_or(0)
 }
 
-fn render_home(account: &AccountRuntime) -> (String, Value) {
+/// Returns a string from the Heroku language pack (`hk.<section>.<key>`).
+fn hk(lang: sheo_core::Lang, section: &str, key: &str) -> String {
+    t(lang, &format!("hk.{section}.{key}"))
+}
+
+/// Replaces Heroku-style positional `{}` placeholders one by one.
+fn fill(template: &str, args: &[&str]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    for arg in args {
+        if let Some(index) = rest.find("{}") {
+            out.push_str(&rest[..index]);
+            out.push_str(arg);
+            rest = &rest[index + 2..];
+        } else {
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Renders the Rich Message article (Bot API `sendRichMessage`) with module buttons.
+fn render_home(account: &AccountRuntime) -> String {
     let lang = account.lang();
     let theme = account.theme();
     let entries = collect_modules(account);
     let hidden_count = entries.iter().filter(|entry| entry.hidden).count();
-    let total_commands: usize = entries.iter().map(|entry| entry.commands.len()).sum();
-    let mut text = format!(
-        "{} <b>{}</b>\n<i>{}</i>\n\n{}",
+    let modules_count = entries.len().to_string();
+    let hidden_text = hidden_count.to_string();
+    let header = fill(&hk(lang, "help", "all_header"), &[&modules_count, &hidden_text]);
+    let mut html = format!(
+        "<h1>{} {}</h1>\n<p>{header}</p>\n",
         theme.icons.module,
-        t(lang, "help.ui_title"),
-        tf(
-            lang,
-            "help.ui_intro",
-            &[
-                ("modules", &entries.len().to_string()),
-                ("hidden", &hidden_count.to_string()),
-                ("commands", &total_commands.to_string()),
-            ],
-        ),
-        t(lang, "help.ui_pick"),
+        esc(&hk(lang, "help", "name")),
     );
-    let unloaded = unloaded_count(account);
-    if unloaded > 0 {
-        text.push_str(&format!(
-            "\n\n<i>{}</i>",
-            tf(lang, "help.ui_unloaded", &[("count", &unloaded.to_string())])
-        ));
+    if let Some(summary) = Some(hk(lang, "help", "rich_modules")) {
+        html.push_str(&format!("<p><b>{}</b></p>\n", esc(&summary)));
     }
 
     let columns: usize = account
@@ -205,65 +217,88 @@ fn render_home(account: &AccountRuntime) -> (String, Value) {
             )
         })
         .collect();
-    let mut rows: Vec<Vec<(String, String)>> = Vec::new();
     while !buttons.is_empty() {
         let take = columns.min(buttons.len());
-        rows.push(buttons.drain(..take).collect());
+        let row: Vec<(String, String)> = buttons.drain(..take).collect();
+        html.push_str(&rich_button_row(&row));
+        html.push('\n');
     }
-    (text, keyboard(rows))
+    let unloaded = unloaded_count(account);
+    if unloaded > 0 {
+        html.push_str(&format!(
+            "<footer>{}</footer>",
+            tf(lang, "help.ui_unloaded", &[("count", &unloaded.to_string())])
+        ));
+    }
+    html
 }
 
-fn render_module(account: &AccountRuntime, key: &str) -> Option<(String, Value)> {
+/// Renders a module card Rich Message article: commands in monospace and action buttons.
+fn render_module(account: &AccountRuntime, key: &str) -> Option<String> {
     let lang = account.lang();
     let entry = entry_by_key(account, key)?;
-    let mut text = format!("{} <b>{}</b>\n", entry.icon, esc(&entry.name));
-    if !entry.description.is_empty() {
-        text.push_str(&format!("{}\n", esc(&entry.description)));
+    let undoc = hk(lang, "help", "undoc");
+    let commands_title = hk(lang, "help", "rich_commands");
+    let legend = hk(lang, "help", "legend");
+    let core_notice = hk(lang, "help", "core_notice");
+
+    let mut html = format!("<h1>{} {}</h1>\n", entry.icon, esc(&entry.name));
+    if entry.description.is_empty() {
+        html.push_str(&format!("<p><i>{undoc}</i></p>\n"));
+    } else {
+        html.push_str(&format!("<p><i>ℹ️ {}</i></p>\n", esc(&entry.description)));
     }
-    text.push('\n');
-    text.push_str(&format!(
-        "<i>{}:</i> {}\n",
-        t(lang, "help.ui_type"),
-        if entry.is_heroku() {
-            t(lang, "help.ui_type_heroku")
-        } else {
-            t(lang, "help.ui_type_native")
-        }
-    ));
-    let mut status = if entry.disabled {
+    let type_label = if entry.is_heroku() {
+        t(lang, "help.ui_type_heroku")
+    } else {
+        t(lang, "help.ui_type_native")
+    };
+    let status = if entry.disabled {
         format!("⛔ {}", t(lang, "common.disabled"))
     } else {
         format!("✅ {}", t(lang, "common.enabled"))
     };
+    let mut meta = format!(
+        "{}: {} · {}: {status}",
+        esc(&t(lang, "help.ui_type")),
+        esc(&type_label),
+        esc(&t(lang, "help.ui_status"))
+    );
     if entry.hidden {
-        status.push_str(&format!(" · 👁 {}", t(lang, "help.ui_hidden_mark")));
+        meta.push_str(&format!(" · 👁 {}", t(lang, "help.ui_hidden_mark")));
     }
-    text.push_str(&format!("<i>{}:</i> {}\n\n", t(lang, "help.ui_status"), status));
-    text.push_str(&format!("<b>{}:</b>\n", t(lang, "help.ui_commands")));
+    html.push_str(&format!("<p><i>{meta}</i></p>\n"));
+
+    html.push_str(&format!(
+        "<details open><summary><b>{}</b></summary>\n",
+        esc(&commands_title)
+    ));
     if entry.commands.is_empty() {
-        text.push_str(&format!("<i>{}</i>", t(lang, "help.ui_no_commands")));
+        html.push_str(&format!("<p>{}</p>\n", esc(&t(lang, "help.ui_no_commands"))));
     } else {
+        html.push_str("<ul>\n");
         for (command, description) in &entry.commands {
-            let line = if description.is_empty() {
-                format!("• <code>{}</code>", esc(command))
-            } else {
-                format!("• <code>{}</code> — {}", esc(command), esc(description))
-            };
-            if text.chars().count() + line.chars().count() > 3800 {
-                text.push_str("\n<i>…</i>");
+            if html.chars().count() > 30000 {
+                html.push_str("<li>…</li>\n");
                 break;
             }
-            text.push_str(&line);
-            text.push('\n');
+            let desc = if description.is_empty() {
+                undoc.clone()
+            } else {
+                esc(description)
+            };
+            html.push_str(&format!("<li><code>{}</code> — {desc}</li>\n", esc(command)));
         }
+        html.push_str("</ul>\n");
+    }
+    html.push_str("</details>\n");
+    if !entry.commands.is_empty() {
+        html.push_str(&format!("<p>{legend}</p>\n"));
+    }
+    if !entry.is_heroku() {
+        html.push_str(&format!("<p>{core_notice}</p>\n"));
     }
 
-    let key = entry.key.clone();
-    let mut rows: Vec<Vec<(String, String)>> = Vec::new();
-    rows.push(vec![
-        (t(lang, "help.ui_back"), "h:home".to_string()),
-        (t(lang, "help.ui_refresh"), format!("h:m:{key}")),
-    ]);
     let hide_label = if entry.hidden {
         t(lang, "help.ui_show")
     } else {
@@ -274,26 +309,38 @@ fn render_module(account: &AccountRuntime, key: &str) -> Option<(String, Value)>
     } else {
         t(lang, "help.ui_disable")
     };
+    html.push_str(&rich_button_row(&[
+        (hk(lang, "heroku_config", "back_btn"), "h:home".to_string()),
+        (t(lang, "help.ui_refresh"), format!("h:m:{key}")),
+    ]));
+    html.push('\n');
     if entry.is_heroku() {
-        rows.push(vec![
+        html.push_str(&rich_button_row(&[
             (t(lang, "help.ui_file"), format!("h:f:{key}")),
             (hide_label, format!("h:h:{key}")),
-        ]);
-        rows.push(vec![
+        ]));
+        html.push('\n');
+        html.push_str(&rich_button_row(&[
             (toggle_label, format!("h:t:{key}")),
             (t(lang, "help.ui_unload"), format!("h:u:{key}")),
-        ]);
+        ]));
+        html.push('\n');
     } else {
-        rows.push(vec![(hide_label, format!("h:h:{key}"))]);
-        rows.push(vec![(toggle_label, format!("h:t:{key}"))]);
+        html.push_str(&rich_button_row(&[(hide_label, format!("h:h:{key}"))]));
+        html.push('\n');
+        html.push_str(&rich_button_row(&[(toggle_label, format!("h:t:{key}"))]));
+        html.push('\n');
     }
-    Some((text, keyboard(rows)))
+    Some(html)
 }
 
-async fn send_panel(account: &AccountRuntime, api: &BotApi) -> anyhow::Result<()> {
-    let (text, markup) = render_home(account);
-    api.send_message(account.id, &text, Some(markup)).await?;
-    Ok(())
+/// Sends the interactive Rich Message help panel into the chat with the inline bot.
+pub async fn open_help_panel(account: &AccountRuntime) -> anyhow::Result<i64> {
+    let Some(api) = account.bot_api() else {
+        anyhow::bail!("inline bot is not running");
+    };
+    let html = render_home(account);
+    api.send_rich_message(account.id, &html).await
 }
 
 fn toggle_hidden(account: &AccountRuntime, hidden_key: &str) -> anyhow::Result<bool> {
@@ -361,6 +408,28 @@ fn unload_heroku_module(account: &AccountRuntime, module: &HModule) -> anyhow::R
     Ok(())
 }
 
+/// Rich Message `<tg-button data="…">` values travel as URL-safe base64; decode them back.
+fn decode_rich_callback(raw: &str) -> String {
+    if raw.starts_with("h:") {
+        return raw.to_string();
+    }
+    use base64::Engine;
+    for engine in [
+        &base64::engine::general_purpose::URL_SAFE,
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        &base64::engine::general_purpose::STANDARD,
+    ] {
+        if let Ok(bytes) = engine.decode(raw) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                if text.starts_with("h:") || text.starts_with('/') {
+                    return text;
+                }
+            }
+        }
+    }
+    raw.to_string()
+}
+
 /// Handles a Bot API `callback_query` produced by the interactive help panel.
 pub async fn handle_callback(
     account: &Arc<AccountRuntime>,
@@ -368,7 +437,9 @@ pub async fn handle_callback(
     query: &Value,
 ) -> anyhow::Result<()> {
     let cb_id = query.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-    let data = query.get("data").and_then(Value::as_str).unwrap_or("").to_string();
+    let raw_data = query.get("data").and_then(Value::as_str).unwrap_or("").to_string();
+    let data = decode_rich_callback(&raw_data);
+    tracing::debug!("rich callback raw={raw_data:?} decoded={data:?}");
     let from_id = query.pointer("/from/id").and_then(Value::as_i64).unwrap_or(0);
     let chat_id = query.pointer("/message/chat/id").and_then(Value::as_i64).unwrap_or(0);
     let message_id = query
@@ -383,8 +454,8 @@ pub async fn handle_callback(
     }
 
     if data == "h:home" {
-        let (text, markup) = render_home(account);
-        api.edit_message(chat_id, message_id, &text, Some(markup)).await?;
+        let html = render_home(account);
+        api.edit_rich_message(chat_id, message_id, &html).await?;
         api.answer_callback(&cb_id, "", false).await;
         return Ok(());
     }
@@ -400,15 +471,8 @@ pub async fn handle_callback(
 
     match kind {
         "m" => {
-            match render_module(account, key) {
-                Some((text, markup)) => {
-                    api.edit_message(chat_id, message_id, &text, Some(markup)).await?;
-                }
-                None => {
-                    let (text, markup) = render_home(account);
-                    api.edit_message(chat_id, message_id, &text, Some(markup)).await?;
-                }
-            }
+            let html = render_module(account, key).unwrap_or_else(|| render_home(account));
+            api.edit_rich_message(chat_id, message_id, &html).await?;
             api.answer_callback(&cb_id, "", false).await;
         }
         "h" => {
@@ -421,8 +485,8 @@ pub async fn handle_callback(
                 lang,
                 if hidden { "help.toast_hidden" } else { "help.toast_shown" },
             );
-            if let Some((text, markup)) = render_module(account, key) {
-                api.edit_message(chat_id, message_id, &text, Some(markup)).await?;
+            if let Some(html) = render_module(account, key) {
+                api.edit_rich_message(chat_id, message_id, &html).await?;
             }
             api.answer_callback(&cb_id, &toast, false).await;
         }
@@ -436,8 +500,8 @@ pub async fn handle_callback(
                 lang,
                 if disabled { "help.toast_disabled" } else { "help.toast_enabled" },
             );
-            if let Some((text, markup)) = render_module(account, key) {
-                api.edit_message(chat_id, message_id, &text, Some(markup)).await?;
+            if let Some(html) = render_module(account, key) {
+                api.edit_rich_message(chat_id, message_id, &html).await?;
             }
             api.answer_callback(&cb_id, &toast, false).await;
         }
@@ -491,8 +555,8 @@ pub async fn handle_callback(
             if let Some(module) = &entry.heroku {
                 match unload_heroku_module(account, module) {
                     Ok(()) => {
-                        let (text, markup) = render_home(account);
-                        api.edit_message(chat_id, message_id, &text, Some(markup)).await?;
+                        let html = render_home(account);
+                        api.edit_rich_message(chat_id, message_id, &html).await?;
                         api.answer_callback(&cb_id, &t(lang, "help.toast_unloaded"), false)
                             .await;
                     }
@@ -643,8 +707,8 @@ impl HelpModule {
 
         if query.is_empty() {
             // Interactive panel in the chat with the inline bot when it is running.
-            if let Some(api) = ctx.account.bot_api() {
-                if send_panel(&ctx.account, &api).await.is_ok() {
+            if ctx.account.bot_api().is_some() {
+                if open_help_panel(&ctx.account).await.is_ok() {
                     let bot = ctx
                         .account
                         .config
@@ -657,10 +721,12 @@ impl HelpModule {
                     } else {
                         tf(lang, "help.panel_sent", &[("bot", &format!("@{bot}"))])
                     };
-                    let page = Page::new()
-                        .h2(format!("{} {}", theme.icons.module, t(lang, "help.title")))
-                        .p(hint);
-                    return ctx.reply_page(page).await;
+                    let text = format!(
+                        "{} {}\n\n{hint}",
+                        theme.icons.module,
+                        t(lang, "help.title")
+                    );
+                    return ctx.reply_text(text).await;
                 }
             }
         }

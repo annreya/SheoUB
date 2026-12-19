@@ -40,8 +40,24 @@ static EN: OnceLock<HashMap<String, String>> = OnceLock::new();
 
 fn catalogue(lang: Lang) -> &'static HashMap<String, String> {
     match lang {
-        Lang::Ru => RU.get_or_init(|| load(include_str!("../lang/ru.toml"))),
-        Lang::En => EN.get_or_init(|| load(include_str!("../lang/en.toml"))),
+        Lang::Ru => RU.get_or_init(|| {
+            let mut map = load(include_str!("../lang/ru.toml"));
+            merge_heroku(&mut map, include_str!("../lang/hk_ru.toml"));
+            map
+        }),
+        Lang::En => EN.get_or_init(|| {
+            let mut map = load(include_str!("../lang/en.toml"));
+            merge_heroku(&mut map, include_str!("../lang/hk_en.toml"));
+            map
+        }),
+    }
+}
+
+/// Merges the Heroku language pack under the `hk.<section>.<key>` namespace.
+fn merge_heroku(out: &mut HashMap<String, String>, source: &str) {
+    match toml::from_str::<toml::Value>(source) {
+        Ok(value) => flatten("hk", &value, out),
+        Err(err) => tracing::error!("failed to parse Heroku language pack: {err}"),
     }
 }
 
@@ -122,5 +138,12 @@ mod tests {
         let text = tf(Lang::En, "help.not_found", &[("name", ".foo")]);
         assert!(text.contains(".foo"));
         assert!(!text.contains("{name}"));
+    }
+
+    #[test]
+    fn heroku_language_packs_are_available() {
+        assert_eq!(t(Lang::Ru, "hk.help.rich_commands"), "Команды");
+        assert_eq!(t(Lang::En, "hk.help.rich_commands"), "Commands");
+        assert!(t(Lang::Ru, "hk.loader.unloaded").contains("выгружен"));
     }
 }

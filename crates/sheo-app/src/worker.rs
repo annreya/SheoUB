@@ -79,7 +79,20 @@ pub async fn run_account(
 /// Dispatches a single grammers update.
 pub async fn handle_update(account: &Arc<AccountRuntime>, update: Update) -> anyhow::Result<()> {
     match update {
-        Update::NewMessage(message) => handle_new_message(account, &message).await,
+        Update::NewMessage(message) => {
+            // Never answer stale commands replayed from the server queue on connect/reconnect.
+            let date = message.date().as_second();
+            if date < account.started_unix - 5 {
+                tracing::debug!(
+                    "skip stale message id={} date={} started={}",
+                    message.id(),
+                    date,
+                    account.started_unix
+                );
+                return Ok(());
+            }
+            handle_new_message(account, &message).await
+        }
         Update::MessageEdited(message) => {
             // Skip edits SheoUB made itself (e.g. the double-prefix escape), otherwise
             // the edited text would immediately be executed as a command.
@@ -137,6 +150,12 @@ async fn handle_new_message(
         return Ok(());
     };
     tracing::debug!("prefix matched: {matched_prefix:?} layout_switched={switched_layout}");
+
+    // "Answered and forgot": a command message id is processed at most once, ever.
+    if account.is_duplicate_message(chat, message.id()) {
+        tracing::debug!("skip duplicate message id={} chat={chat}", message.id());
+        return Ok(());
+    }
 
     // Escaping trick: an outgoing message that starts with a doubled prefix followed by a
     // known command (e.g. `..help`) is edited to a single-prefix text and is not executed.

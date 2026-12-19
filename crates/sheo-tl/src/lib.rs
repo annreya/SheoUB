@@ -138,9 +138,11 @@ impl AccountClient {
         &self,
         receiver: mpsc::Receiver<UpdatesLike>,
     ) -> anyhow::Result<UpdateStream> {
+        // Same behaviour as the reference userbot (Telethon without catch-up): updates sent
+        // while offline are ignored, so answered commands are never replayed on reconnect.
         let stream = self
             .client
-            .stream_updates(receiver, UpdatesConfiguration { catch_up: true })
+            .stream_updates(receiver, UpdatesConfiguration { catch_up: false })
             .await
             .map_err(|err| anyhow::anyhow!("stream_updates failed: {err}"))?;
         Ok(stream)
