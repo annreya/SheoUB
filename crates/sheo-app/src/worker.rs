@@ -55,6 +55,9 @@ pub async fn run_account(
     // If no inline bot token is configured, create one through BotFather.
     crate::botfather::ensure_inline_bot(&account).await;
 
+    // Start the inline bot (Bot API polling) for interactive inline-keyboard UI.
+    crate::inline_ui::start(Arc::clone(&account)).await;
+
     // Periodic backups (`set_backup_period`).
     crate::builtin::backup::spawn_periodic(Arc::clone(&account));
 
@@ -221,13 +224,22 @@ async fn handle_new_message(
         }
         name
     } else {
-        tracing::debug!("unknown command: {invoked:?}");
-        return Ok(());
+        invoked.clone()
     };
 
     let Some(command) = account.registry.find(&lookup_name) else {
-        tracing::debug!("alias target is unknown: {lookup_name:?}");
-        return Ok(());
+        // Not a built-in command: try Heroku (Python) modules.
+        return run_heroku_command(
+            account,
+            message,
+            &lookup_name,
+            &args,
+            outgoing,
+            owner_id,
+            chat,
+            &original_text,
+        )
+        .await;
     };
     tracing::debug!("command found: {} (outgoing={outgoing})", command.def.name);
 
@@ -348,6 +360,92 @@ async fn handle_new_message(
             Ok(())
         }
     }
+}
+
+/// Dispatches an unknown command to Heroku (Python) modules.
+#[allow(clippy::too_many_arguments)]
+async fn run_heroku_command(
+    account: &Arc<AccountRuntime>,
+    message: &grammers_client::update::Message,
+    invoked: &str,
+    args: &str,
+    outgoing: bool,
+    owner_id: i64,
+    chat: i64,
+    original_text: &str,
+) -> anyhow::Result<()> {
+    let Some((module, _command)) = crate::heroku_mods::find_command(account, invoked) else {
+        tracing::debug!("unknown command: {invoked:?}");
+        return Ok(());
+    };
+    let sender_id = if outgoing {
+        owner_id
+    } else {
+        match sheo_tl::sender_user_id(message) {
+            Some(id) => id,
+            None => return Ok(()),
+        }
+    };
+    // Heroku modules are owner-only by default (same default security mask as the reference).
+    if sender_id != owner_id && !account.owners_list().contains(&sender_id) {
+        tracing::debug!("Heroku command {invoked} denied for sender {sender_id}");
+        return Ok(());
+    }
+    if account
+        .disabled_commands()
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(invoked))
+    {
+        return Ok(());
+    }
+    if account.is_denied(sender_id, chat, invoked, &module.stem) {
+        tracing::debug!("Heroku command {invoked} denied by tsec");
+        return Ok(());
+    }
+    if !outgoing && chat < 0 && !mentioned_account(original_text, account) {
+        let allowed = account.no_nickname()
+            || account
+                .nonick_cmds()
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(invoked))
+            || account.nonick_users().contains(&sender_id)
+            || account.nonick_chats().contains(&chat);
+        if !allowed {
+            tracing::debug!("Heroku command {invoked} ignored: NoNick is off and the account is not mentioned");
+            return Ok(());
+        }
+    }
+    let Some(peer) = message.peer_ref().await.ok().flatten() else {
+        return Ok(());
+    };
+    let prefix = account.prefix();
+    let event = crate::heroku_mods::HerokuEvent {
+        peer,
+        invoked,
+        args_raw: args,
+        chat_id: chat,
+        message_id: message.id(),
+        sender_id,
+        is_private: chat > 0,
+        reply_to: sheo_tl::reply_to_message_id(message),
+        prefix: &prefix,
+    };
+    if let Err(err) = crate::heroku_mods::execute(account, &module, &event).await {
+        warn!("Heroku module {} failed: {err:#}", module.name);
+        let lang = account.lang();
+        let theme = account.theme();
+        let text = format!(
+            "{} {}",
+            theme.icons.err,
+            tf(
+                lang,
+                "error.command_failed",
+                &[("error", &err.to_string())]
+            )
+        );
+        let _ = account.tg.send_text(peer, text, Some(message.id()), false).await;
+    }
+    Ok(())
 }
 
 /// Whether the message text mentions one of the account usernames (NoNick check).

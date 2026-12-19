@@ -181,6 +181,13 @@ impl SettingsModule {
             }
             "brand" => "theme.brand".to_string(),
             "sub_bullet" => "theme.sub_bullet".to_string(),
+            "help.columns" => {
+                if matches!(value.as_str(), "1" | "2" | "3") {
+                    "help.columns".to_string()
+                } else {
+                    return self.bad_value(ctx, "settings.help_columns_invalid").await;
+                }
+            }
             other => {
                 if let Some(icon) = other.strip_prefix("icon.") {
                     if matches!(

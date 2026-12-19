@@ -44,6 +44,8 @@ pub struct AccountRuntime {
     pub registry: Arc<Registry>,
     pub started_at: Instant,
     pub botfather: Mutex<crate::botfather::BotFatherState>,
+    /// Bot API client of the inline bot (used for interactive inline-keyboard UI).
+    bot_api: RwLock<Option<Arc<crate::botapi::BotApi>>>,
     /// Edits made by SheoUB itself (e.g. double-prefix escape) that must not re-trigger dispatch.
     ignored_edits: Mutex<std::collections::HashSet<(i64, i32)>>,
 }
@@ -68,8 +70,21 @@ impl AccountRuntime {
             registry,
             started_at: Instant::now(),
             botfather: Mutex::new(crate::botfather::BotFatherState::default()),
+            bot_api: RwLock::new(None),
             ignored_edits: Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    /// Stores the inline-bot API client once the bot has been started.
+    pub fn set_bot_api(&self, api: Arc<crate::botapi::BotApi>) {
+        if let Ok(mut guard) = self.bot_api.write() {
+            *guard = Some(api);
+        }
+    }
+
+    /// Returns the inline-bot API client if the inline bot is running.
+    pub fn bot_api(&self) -> Option<Arc<crate::botapi::BotApi>> {
+        self.bot_api.read().ok().and_then(|guard| guard.clone())
     }
 
     /// Remembers an edit performed by SheoUB so the resulting update is skipped.

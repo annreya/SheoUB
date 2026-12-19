@@ -1,0 +1,129 @@
+"""Minimal Heroku loader compatibility layer for SheoUB's Python host."""
+
+
+class SelfUnload(Exception):
+    pass
+
+
+class StopLoop(Exception):
+    pass
+
+
+class CoreUnloadError(Exception):
+    pass
+
+
+class Library:
+    pass
+
+
+class _Inline:
+    def __getattr__(self, name):
+        raise RuntimeError("Inline forms are not supported by the SheoUB Heroku host yet")
+
+
+class ConfigValue:
+    def __init__(self, key, default=None, doc=None, validator=None):
+        self.key = key
+        self.default = default
+        self.doc = doc
+        self.validator = validator
+        self.value = default
+
+
+class ModuleConfig(dict):
+    def __init__(self, *values):
+        super().__init__()
+        self._values = {}
+        for value in values:
+            if isinstance(value, ConfigValue):
+                self._values[value.key] = value
+                super().__setitem__(value.key, value.default)
+
+
+class Module:
+    strings = {"name": "Module"}
+    config = None
+
+    def __init__(self):
+        self._db = None
+        self._client = None
+        self.inline = _Inline()
+        self.name = None
+
+    def get(self, key, default=None):
+        if self._db is None:
+            return default
+        return self._db.get(key, default)
+
+    def set(self, key, value):
+        if self._db is not None:
+            self._db[key] = value
+
+    def get_prefix(self, *args, **kwargs):
+        from . import utils
+
+        ctx = utils._ctx()
+        return ctx.prefix if ctx is not None else "."
+
+    def lookup(self, name):
+        return None
+
+    def pointer(self, key, default=None, **kwargs):
+        if self._db is None:
+            return default
+        return self._db.setdefault(key, default)
+
+    def invoke(self, *args, **kwargs):
+        return None
+
+    async def on_load(self):
+        return None
+
+    async def on_unload(self):
+        return None
+
+
+def tds(cls):
+    return cls
+
+
+def command(*args, **kwargs):
+    def decorator(func):
+        aliases = []
+        if kwargs.get("alias"):
+            aliases.append(str(kwargs["alias"]))
+        for alias in kwargs.get("aliases") or []:
+            aliases.append(str(alias))
+        doc = kwargs.get("ru_doc") or kwargs.get("en_doc") or kwargs.get("doc") or ""
+        func.__sheo_command__ = {"name": func.__name__, "aliases": aliases, "doc": doc}
+        return func
+
+    if args and callable(args[0]) and not kwargs:
+        return decorator(args[0])
+    if args and isinstance(args[0], str):
+        override = args[0]
+
+        def named(func):
+            func.__sheo_command__ = {
+                "name": override,
+                "aliases": [],
+                "doc": kwargs.get("ru_doc") or kwargs.get("en_doc") or kwargs.get("doc") or "",
+            }
+            return func
+
+        return named
+    return decorator
+
+
+def __getattr__(name):
+    def noop(*args, **kwargs):
+        if len(args) == 1 and callable(args[0]) and not kwargs:
+            return args[0]
+
+        def decorator(func):
+            return func
+
+        return decorator
+
+    return noop

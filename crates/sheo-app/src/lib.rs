@@ -1,5 +1,8 @@
+pub mod botapi;
 pub mod botfather;
 pub mod builtin;
+pub mod heroku_mods;
+pub mod inline_ui;
 pub mod registry;
 pub mod runtime;
 pub mod security_state;

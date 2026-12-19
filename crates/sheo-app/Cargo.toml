@@ -24,4 +24,5 @@ async-trait.workspace = true
 tokio.workspace = true
 rand.workspace = true
 base64.workspace = true
+reqwest.workspace = true
 
