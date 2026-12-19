@@ -2,6 +2,7 @@ pub mod botfather;
 pub mod builtin;
 pub mod registry;
 pub mod runtime;
+pub mod security_state;
 pub mod worker;
 
 pub use registry::{

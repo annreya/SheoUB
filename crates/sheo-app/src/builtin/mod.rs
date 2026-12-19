@@ -7,6 +7,7 @@ pub mod info;
 pub mod inline;
 pub mod lang;
 pub mod loader;
+pub mod nonick;
 pub mod ping;
 pub mod plugins;
 pub mod quickstart;
@@ -28,6 +29,7 @@ pub fn register_all(registry: &mut Registry) -> anyhow::Result<()> {
     registry.register(Arc::new(settings::SettingsModule))?;
     registry.register(Arc::new(lang::LangModule))?;
     registry.register(Arc::new(loader::LoaderModule))?;
+    registry.register(Arc::new(nonick::NoNickModule))?;
     registry.register(Arc::new(security::SecurityModule))?;
     registry.register(Arc::new(backup::BackupModule))?;
     registry.register(Arc::new(config_mod::ConfigModule))?;

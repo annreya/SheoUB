@@ -26,6 +26,14 @@ value = "Value"
 module_commands = "Module commands:"
 no_commands = "This module has no commands."
 footer = "Details: {prefix}help <command>"
+hidden_title = "Hidden modules"
+helphide_usage = "Hide or show modules in the main list: {prefix}helphide <module…>"
+hidden_now = "Hidden: {list}"
+shown_now = "Shown again: {list}"
+unknown_modules = "Not found: {list}"
+support_title = "Support"
+support_text = "SheoUB is an open-source userbot. Source code, news and the bug tracker live on GitHub; leave questions and ideas in Issues."
+support_issues = "Issues"
 
 [ping]
 uptime = "Uptime: {uptime}"
@@ -43,6 +51,11 @@ uptime = "Uptime"
 platform = "Platform"
 field = "Field"
 value = "Value"
+ubinfo_text = "SheoUB is a Telegram userbot written in Rust: modular architecture, rich messages, two interface languages and optional WASM plugins."
+ubinfo_feature_rich = "Rich messages: headings, tables, lists, spoilers, buttons"
+ubinfo_feature_modules = "Modules: help, settings, security, backups, utilities"
+ubinfo_feature_i18n = "Russian and English interface"
+ubinfo_feature_plugins = "WASM plugins with explicit permissions"
 
 [id]
 title = "Identifiers"
@@ -87,6 +100,60 @@ saved_title = "Saved"
 saved = "Setting {key} changed to \"{value}\"."
 bad_key_title = "Unknown setting"
 bad_key = "No such key. See the key list in {prefix}settings."
+prefixes = "Prefixes"
+prefix_incorrect = "Invalid prefix: empty, \"s\", with spaces or longer than 5 characters."
+prefix_saved = "Prefix changed to \"{prefix}\"."
+prefixes_saved = "Prefixes set: {list}"
+prefixes_reset = "Prefix list cleared, using \"{prefix}\"."
+usage_addalias = "Usage: {prefix}addalias <alias> <command> [arguments]"
+usage_delalias = "Usage: {prefix}delalias <alias[,alias…]> (or -c to remove all)"
+usage_loadaliases = "Usage: {prefix}loadaliases <path to file.json>"
+usage_togglecmd = "Usage: {prefix}togglecmd <command>"
+usage_clearmodule = "Usage: {prefix}clearmodule <module>"
+usage_blacklist = "Usage: {prefix}blacklist [chat_id] [module]"
+alias_unknown_target = "Command \"{target}\" was not found."
+alias_created = "{alias} → {target}"
+alias_skipped = "Alias \"{alias}\" is already taken."
+alias_invalid = "Alias \"{alias}\": only latin letters, digits, '_' and '-'."
+aliases_title = "Aliases"
+alias_removed = "Alias \"{alias}\" removed."
+alias_not_found = "No alias \"{alias}\"."
+aliases_cleared = "All aliases removed."
+no_aliases = "No aliases yet. Add one: {prefix}addalias <alias> <command>"
+load_failed = "Cannot read the aliases file: {error}"
+aliases_loaded = "Loaded aliases from {path}: {count}"
+aliasload_saved = "Aliases saved: {path} ({count})"
+cmd404 = "Command \"{name}\" was not found."
+mod404 = "Module \"{name}\" was not found."
+cmd_disabled = "Command {name} (module {module}) disabled."
+cmd_enabled = "Command {name} (module {module}) enabled."
+cannot_clear_settings = "The settings module cannot be cleared — settings and prefix would be lost."
+cmcleared = "Module {name} data cleared ({count} entries removed)."
+cmnothing = "Module {name} has no stored data."
+chat_blacklisted = "Chat {chat} added to the blacklist."
+chat_already_blacklisted = "Chat {chat} is already blacklisted."
+chat_unblacklisted = "Chat {chat} removed from the blacklist."
+chat_not_blacklisted = "Chat {chat} is not blacklisted."
+module_blacklisted = "Module {module} disabled in chat {chat}."
+module_already_blacklisted = "Module {module} is already disabled in chat {chat}."
+module_unblacklisted = "Module {module} enabled again in chat {chat}."
+module_not_blacklisted = "Module {module} is not disabled in chat {chat}."
+who_to_blacklist = "Specify an id or @username: {prefix}blacklistuser <id|@username>"
+who_to_unblacklist = "Specify an id or @username: {prefix}unblacklistuser <id|@username>"
+target_not_found = "Cannot find user \"{target}\"."
+owner_blacklist = "The owner cannot be blacklisted."
+user_blacklisted = "User {id} added to the blacklist."
+user_already_blacklisted = "User {id} is already blacklisted."
+user_unblacklisted = "User {id} removed from the blacklist."
+user_not_blacklisted = "User {id} is not blacklisted."
+db_confirm = "Clear the entire store? All settings, aliases, rules etc. will be removed. Confirm: {prefix}cleardb yes"
+db_cleared = "Store cleared ({count} entries removed)."
+installation_title = "Installing SheoUB"
+install_docker = "Docker: git clone https://github.com/annreya/SheoUB && docker compose up -d --build"
+install_source = "From source: cargo build --release -p sheo"
+install_env = "API credentials: SHEO_API_ID and SHEO_API_HASH (or api_id/api_hash in config.toml)"
+install_login = "Account login: sheo login --phone +..."
+installation_footer = "Details: {prefix}config"
 
 [lang]
 title = "Interface language"
@@ -109,6 +176,7 @@ usage = "Usage: {prefix}module <name> <enable|disable>"
 unknown_module = "Module \"{name}\" was not found."
 disabled_now = "Module \"{name}\" disabled."
 enabled_now = "Module \"{name}\" enabled."
+usage_togglemod = "Usage: {prefix}togglemod <module>"
 
 [security]
 title = "Security"
@@ -122,12 +190,86 @@ added = "User {id} added to sudo."
 already = "User {id} is already in sudo."
 removed = "User {id} removed from sudo."
 not_found = "User {id} is not in sudo."
+owners_title = "Owners"
+owners_empty = "No additional owners."
+owners_usage = "Manage: {prefix}owneradd [-n] <id|@username> | {prefix}ownerrm <id|@username> | {prefix}ownerlist"
+owner_added = "User {id} added as an owner."
+owner_already = "User {id} is already an owner."
+owner_removed = "User {id} removed from owners."
+owner_not_found = "User {id} is not an owner."
+target_not_found = "Cannot find user \"{target}\"."
+owner_target = "Rules cannot target an owner."
+sgroup_title = "Security groups"
+sgroup_usage = "Specify a group name: newsgroup <name>"
+sgroup_invalid = "Group name: letters and digits only, no spaces."
+sgroup_created = "Group \"{name}\" created."
+sgroup_exists = "Group \"{name}\" already exists."
+sgroup_not_found = "Group \"{name}\" was not found."
+sgroup_deleted = "Group \"{name}\" deleted."
+sgroup_heading = "Group \"{name}\""
+sgroup_users = "Members"
+sgroup_no_users = "empty"
+sgroup_rules = "Rules"
+sgroup_no_rules = "no rules"
+sgroup_line = "{name} — members: {users}, rules: {rules}"
+no_sgroups = "No security groups. Create one: {prefix}newsgroup <name>"
+sgroup_user_usage = "Usage: {prefix}sgroupadd <group> <id|@username> | {prefix}sgroupdel <group> <id|@username>"
+sgroup_user_added = "User {user} added to group \"{name}\"."
+sgroup_user_already = "User {user} is already in group \"{name}\"."
+sgroup_user_removed = "User {user} removed from group \"{name}\"."
+sgroup_user_not_member = "User {user} is not in group \"{name}\"."
+tsec_title = "Temporary security rules"
+tsec_added = "Rules for {target}: {count}"
+no_target = "No rule target specified."
+no_rule = "No rule specified (command or module)."
+invalid_time = "Invalid time: {time}. Examples: 30m, 2h, 7d."
+tsec_what = "First argument must be: user, chat or sgroup."
+tsec_usage_rm = "Usage: tsecrm user <id> <rule> | tsecrm sgroup <group> <rule> | tsecrm chat <rule>"
+no_sgroup_name = "Specify a group name."
+rule_not_found = "Rule \"{rule}\" was not found."
+rule_removed = "Rule {rule} removed for {target}."
+rules_removed = "Rules removed for {target} ({count})."
+no_rules = "No rules."
+rule_target_user = "for user {target}"
+rule_target_chat = "for chat {target}"
+rule_target_sgroup = "for group \"{name}\""
+rule_kind_command = "command"
+rule_kind_module = "module"
+rule_forever = "forever"
+rule_until = "until {ts}"
+field_owner = "Owner"
+field_owners = "Extra owners"
+field_sudo = "Sudo"
+field_blacklist_chats = "Blacklisted chats"
+field_blacklist_users = "Blacklisted users"
+field_sgroups = "Security groups"
+field_tsec = "Active tsec rules"
+field_inline_query = "Inline queries"
+field_disabled = "Command disabled"
+field_module_status = "Module"
+yes = "yes"
+no = "no"
+query_title = "Inline query security"
+query_state = "State: {state}"
+query_allowed = "allowed"
+query_denied = "denied"
+query_note = "Manage: querysec on | off"
+query_usage = "Usage: {prefix}querysec [on|off]"
 
 [backup]
 title = "Backup"
 saved = "Backup saved: {path} ({size} bytes)."
 note = "The backup contains the config and account store, including secrets. Keep the file in a safe place."
 failed = "Failed to save backup: {error}"
+db_saved = "Store backup: {path} ({count} entries, {size} bytes)."
+restored = "Store restored from {path}: {count} entries."
+restore_failed = "Restore failed: {error}"
+mods_saved = "Plugins backup: {path} ({count} files, {size} bytes)."
+mods_restored = "Plugins restored from {path}: {count} files."
+no_backups = "No backups yet — specify the backup file path."
+period_off = "Auto-backup disabled. Enable: {prefix}set_backup_period <hours>"
+period_set = "Auto-backup enabled: every {hours} h."
+period_invalid = "An integer number of hours from 0 to 199 is required (0 disables)."
 
 [config]
 title = "Configuration"
@@ -229,10 +371,37 @@ username = "Bot username"
 field = "Setting"
 value = "Value"
 note = "When no token is set and auto-create is enabled, SheoUB will create a bot through BotFather on first start. You can also supply your own token in config.toml (inline_bot.token) or via SHEO_INLINE_BOT_TOKEN."
+usage_bottoken = "Usage: {prefix}bottoken <token>"
+token_invalid = "Invalid token format. Expected something like 123456789:ABC…"
+token_saved = "Inline bot token saved to config.toml."
+usage_botusername = "Usage: {prefix}botusername @username_bot"
+username_invalid = "Bot username: 5–32 characters, latin letters/digits/'_', must end with bot."
+username_saved = "Preferred bot username: @{username}. It will be used during auto-creation."
 
 [updater]
 note = "Update manually on the server: pull the repository changes and rebuild the Docker image."
 manual = "Update command"
+
+[nonick]
+title = "NoNick (reply without mention)"
+state_on = "on — commands in groups work without a mention"
+state_off = "off — groups require mentioning the account"
+current = "Current: {state}"
+note = "In groups, incoming commands are accepted only when the account is mentioned (@username). NoNick allows exceptions: globally, per user, chat or command."
+usage = "Usage: {prefix}nonick [on|off]"
+usage_user = "Usage: {prefix}nonickuser <id|@username>"
+usage_cmd = "Usage: {prefix}nonickcmdcmd <command>"
+user_toggled_on = "User {id}: commands without mention allowed."
+user_toggled_off = "User {id}: mention required again."
+chat_toggled_on = "Chat {chat}: commands without mention allowed."
+chat_toggled_off = "Chat {chat}: mention required again."
+cmd_toggled_on = "Command {command} works in groups without mention."
+cmd_toggled_off = "Command {command}: mention required again."
+nothing = "The list is empty."
+users_title = "NoNick: users"
+chats_title = "NoNick: chats"
+cmds_title = "NoNick: commands"
+private_not_allowed = "This command works only in a group."
 
 [module.help]
 desc = "command reference"
@@ -268,6 +437,8 @@ desc = "welcome and quick start"
 desc = "version and updates"
 [module.inline]
 desc = "inline bot status"
+[module.nonick]
+desc = "commands in groups without a mention"
 
 [cmd.help]
 desc = "list commands or show help for one command"
@@ -313,3 +484,101 @@ desc = "welcome and quick start"
 desc = "SheoUB version and update instructions"
 [cmd.inline]
 desc = "inline bot and auto-create status"
+[cmd.helphide]
+desc = "hide or show modules in help"
+[cmd.support]
+desc = "support and repository links"
+[cmd.ubinfo]
+desc = "briefly about SheoUB"
+[cmd.setprefix]
+desc = "set a single command prefix"
+[cmd.setprefixes]
+desc = "set multiple command prefixes"
+[cmd.addalias]
+desc = "add an alias for a command"
+[cmd.delalias]
+desc = "remove an alias (or all)"
+[cmd.aliases]
+desc = "list aliases"
+[cmd.loadaliases]
+desc = "load aliases from a JSON file"
+[cmd.aliasload]
+desc = "save aliases to a file"
+[cmd.togglecmd]
+desc = "enable or disable a command"
+[cmd.clearmodule]
+desc = "clear module data"
+[cmd.blacklist]
+desc = "ban commands in a chat or a module in a chat"
+[cmd.unblacklist]
+desc = "unban a chat or a module"
+[cmd.blacklistuser]
+desc = "ban commands for a user"
+[cmd.unblacklistuser]
+desc = "unban a user"
+[cmd.cleardb]
+desc = "clear the account store"
+[cmd.installation]
+desc = "installation guide"
+[cmd.togglemod]
+desc = "enable or disable a module"
+[cmd.bottoken]
+desc = "set the inline bot token"
+[cmd.botusername]
+desc = "set the preferred inline bot username"
+[cmd.backupdb]
+desc = "save a store backup"
+[cmd.restoredb]
+desc = "restore the store from a backup"
+[cmd.restoreall]
+desc = "restore the store from a full backup"
+[cmd.backupmods]
+desc = "save a plugins backup"
+[cmd.restoremods]
+desc = "restore plugins from a backup"
+[cmd.set_backup_period]
+desc = "configure auto-backup (hours, 0 — off)"
+[cmd.owneradd]
+desc = "add an owner"
+[cmd.ownerrm]
+desc = "remove an owner"
+[cmd.ownerlist]
+desc = "list owners"
+[cmd.newsgroup]
+desc = "create a security group"
+[cmd.sgroups]
+desc = "list security groups"
+[cmd.sgroup]
+desc = "show a security group"
+[cmd.delsgroup]
+desc = "delete a security group"
+[cmd.sgroupadd]
+desc = "add a user to a group"
+[cmd.sgroupdel]
+desc = "remove a user from a group"
+[cmd.tsec]
+desc = "temporary security rules (tsec)"
+[cmd.tsecrm]
+desc = "remove a tsec rule"
+[cmd.tsecclr]
+desc = "clear tsec rules"
+[cmd.security]
+desc = "security overview or command info"
+[cmd.querysec]
+desc = "inline query policy"
+[cmd.inlinesec]
+desc = "inline mode security"
+[cmd.nonick]
+desc = "NoNick: commands in groups without a mention"
+[cmd.nonickuser]
+desc = "allow a user to run commands without a mention"
+[cmd.nonickusers]
+desc = "NoNick users list"
+[cmd.nonickchat]
+desc = "allow a chat to run commands without a mention"
+[cmd.nonickchats]
+desc = "NoNick chats list"
+[cmd.nonickcmdcmd]
+desc = "allow a command to work without a mention"
+[cmd.nonickcmds]
+desc = "NoNick commands list"

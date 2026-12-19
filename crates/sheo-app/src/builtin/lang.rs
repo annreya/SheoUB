@@ -19,7 +19,7 @@ impl Module for LangModule {
     fn commands(&self) -> Vec<CommandDef> {
         vec![
             CommandDef::new("lang", "cmd.lang.desc")
-                .aliases(&["language"])
+                .aliases(&["language", "setlang"])
                 .permission(Permission::Owner)
                 .usage("<ru|en>"),
         ]

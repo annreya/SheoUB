@@ -16,6 +16,15 @@ pub struct Store {
 }
 
 impl Store {
+    /// Builds a detached in-memory view over a snapshot; it is never written to disk.
+    pub fn from_snapshot(data: BTreeMap<String, serde_json::Value>) -> Self {
+        Self {
+            path: PathBuf::new(),
+            data,
+            dirty: false,
+        }
+    }
+
     pub fn load(path: PathBuf) -> Self {
         let data = match std::fs::read_to_string(&path) {
             Ok(raw) => match serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&raw) {
@@ -74,6 +83,39 @@ impl Store {
         let removed = self.data.remove(key).is_some();
         self.dirty |= removed;
         removed
+    }
+
+    /// Removes every key starting with `prefix`, returning how many were removed.
+    pub fn remove_with_prefix(&mut self, prefix: &str) -> usize {
+        let keys: Vec<String> = self
+            .data
+            .keys()
+            .filter(|key| key.starts_with(prefix))
+            .cloned()
+            .collect();
+        for key in &keys {
+            self.data.remove(key);
+        }
+        if !keys.is_empty() {
+            self.dirty = true;
+        }
+        keys.len()
+    }
+
+    /// Removes all stored values.
+    pub fn clear(&mut self) -> usize {
+        let count = self.data.len();
+        self.data.clear();
+        if count > 0 {
+            self.dirty = true;
+        }
+        count
+    }
+
+    /// Replaces all stored values (used by backup restore).
+    pub fn replace_all(&mut self, data: BTreeMap<String, serde_json::Value>) {
+        self.data = data;
+        self.dirty = true;
     }
 
     pub fn contains(&self, key: &str) -> bool {

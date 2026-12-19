@@ -142,6 +142,123 @@ impl AccountRuntime {
             .unwrap_or_default()
     }
 
+    /// Additional owners added with `owneradd` (they may run owner-only commands).
+    pub fn owners_list(&self) -> Vec<i64> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<i64>>("security.owners"))
+            .unwrap_or_default()
+    }
+
+    /// Command prefixes: per-account list from `setprefixes`, or a single prefix.
+    pub fn prefixes(&self) -> Vec<String> {
+        let list: Option<Vec<String>> = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<String>>("settings.prefixes"));
+        match list {
+            Some(list) if !list.is_empty() => list,
+            _ => vec![self.prefix()],
+        }
+    }
+
+    /// Command aliases: alias -> "command [preset args]".
+    pub fn aliases(&self) -> std::collections::HashMap<String, String> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<std::collections::HashMap<String, String>>("settings.aliases"))
+            .unwrap_or_default()
+    }
+
+    pub fn blacklist_chats(&self) -> Vec<i64> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<i64>>("settings.blacklist_chats"))
+            .unwrap_or_default()
+    }
+
+    pub fn blacklist_users(&self) -> Vec<i64> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<i64>>("settings.blacklist_users"))
+            .unwrap_or_default()
+    }
+
+    pub fn disabled_commands(&self) -> Vec<String> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<String>>("settings.disabled_commands"))
+            .unwrap_or_default()
+    }
+
+    pub fn hidden_modules(&self) -> Vec<String> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<String>>("help.hidden"))
+            .unwrap_or_default()
+    }
+
+    /// `chat:module` pairs blacklisted for command execution.
+    pub fn blacklist_modules(&self) -> Vec<String> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<String>>("settings.blacklist_modules"))
+            .unwrap_or_default()
+    }
+
+    /// Global NoNick switch: allow commands in groups without mentioning the account.
+    pub fn no_nickname(&self) -> bool {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<bool>("settings.no_nickname"))
+            .unwrap_or(false)
+    }
+
+    /// Commands allowed in groups without a nickname mention.
+    pub fn nonick_cmds(&self) -> Vec<String> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<String>>("settings.nonick_cmds"))
+            .unwrap_or_default()
+    }
+
+    /// Users whose commands are allowed in groups without a nickname mention.
+    pub fn nonick_users(&self) -> Vec<i64> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<i64>>("settings.nonick_users"))
+            .unwrap_or_default()
+    }
+
+    /// Chats where commands are allowed without a nickname mention.
+    pub fn nonick_chats(&self) -> Vec<i64> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<Vec<i64>>("settings.nonick_chats"))
+            .unwrap_or_default()
+    }
+
+    /// Returns `true` when a `tsec` rule forbids the command for this sender/chat.
+    pub fn is_denied(&self, sender_id: i64, chat_id: i64, command: &str, module: &str) -> bool {
+        self.store
+            .lock()
+            .ok()
+            .map(|store| crate::security_state::is_denied(&store, sender_id, chat_id, command, module))
+            .unwrap_or(false)
+    }
+
     pub fn is_module_disabled(&self, name: &str) -> bool {
         let disabled: Vec<String> = self
             .store
@@ -245,7 +362,8 @@ impl AccountRuntime {
             }
             Err(err) => {
                 warn!("rich send failed ({err}); falling back to plain text");
-                self.tg.send_text(peer, fallback, reply_to, false).await?;
+                let sent = self.tg.send_text(peer, fallback, reply_to, false).await?;
+                debug!("fallback text sent as message {}", sent.id());
                 Ok(())
             }
         }

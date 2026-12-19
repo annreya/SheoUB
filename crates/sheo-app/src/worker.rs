@@ -55,6 +55,9 @@ pub async fn run_account(
     // If no inline bot token is configured, create one through BotFather.
     crate::botfather::ensure_inline_bot(&account).await;
 
+    // Periodic backups (`set_backup_period`).
+    crate::builtin::backup::spawn_periodic(Arc::clone(&account));
+
     loop {
         match stream.next().await {
             Ok(update) => {
@@ -111,7 +114,21 @@ async fn handle_new_message(
     // by the account owner are detected by sender id as well.
     let owner_id = account.id;
     let outgoing = message.outgoing() || sheo_tl::sender_user_id(message) == Some(owner_id);
-    let prefixes = vec![account.prefix()];
+    let chat = sheo_tl::chat_id(&message.peer_id()).unwrap_or_default();
+
+    // Blacklisted chats are ignored completely; blacklisted users cannot run commands.
+    if account.blacklist_chats().contains(&chat) {
+        return Ok(());
+    }
+    if !outgoing {
+        if let Some(sender) = sheo_tl::sender_user_id(message) {
+            if account.blacklist_users().contains(&sender) {
+                return Ok(());
+            }
+        }
+    }
+
+    let prefixes = account.prefixes();
     let Some((matched_prefix, switched_layout)) = match_prefix(&original_text, &prefixes) else {
         tracing::debug!("no prefix match for message text {original_text:?}");
         return Ok(());
@@ -169,7 +186,7 @@ async fn handle_new_message(
     let mut tag_split = raw_command.splitn(2, '@');
     let invoked = tag_split.next().unwrap_or("").to_lowercase();
     let tag = tag_split.next();
-    let args = split.next().unwrap_or("").trim().to_string();
+    let mut args = split.next().unwrap_or("").trim().to_string();
 
     if invoked.is_empty() {
         return Ok(());
@@ -188,15 +205,53 @@ async fn handle_new_message(
         }
     }
 
-    let Some(command) = account.registry.find(&invoked) else {
+    // Resolve aliases: alias -> "command [preset args]".
+    let lookup_name = if account.registry.find(&invoked).is_some() {
+        invoked.clone()
+    } else if let Some(target) = account.aliases().get(&invoked) {
+        let mut parts = target.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or("").to_lowercase();
+        let preset = parts.next().unwrap_or("").trim();
+        if !preset.is_empty() {
+            args = if args.is_empty() {
+                preset.to_string()
+            } else {
+                format!("{preset} {args}")
+            };
+        }
+        name
+    } else {
         tracing::debug!("unknown command: {invoked:?}");
+        return Ok(());
+    };
+
+    let Some(command) = account.registry.find(&lookup_name) else {
+        tracing::debug!("alias target is unknown: {lookup_name:?}");
         return Ok(());
     };
     tracing::debug!("command found: {} (outgoing={outgoing})", command.def.name);
 
-    // Disabled modules are completely silent.
+    // Disabled modules and commands are completely silent.
     if account.is_module_disabled(command.module.name()) {
         tracing::debug!("module {} is disabled", command.module.name());
+        return Ok(());
+    }
+    if account
+        .disabled_commands()
+        .iter()
+        .any(|name| name == command.def.name)
+    {
+        tracing::debug!("command {} is disabled", command.def.name);
+        return Ok(());
+    }
+
+    let module_name = command.module.name();
+    if account
+        .blacklist_modules()
+        .iter()
+        .any(|entry| entry == &format!("{chat}:{module_name}"))
+    {
+        tracing::debug!("module {module_name} is blacklisted in chat {chat}");
         return Ok(());
     }
 
@@ -219,8 +274,37 @@ async fn handle_new_message(
         }
     }
 
+    // Temporary security rules (`tsec`) can forbid commands for a user, a chat or a group.
+    if account.is_denied(sender_id, chat, command.def.name, module_name) {
+        tracing::debug!(
+            "command {} denied by tsec for sender {sender_id} in chat {chat}",
+            command.def.name
+        );
+        return Ok(());
+    }
+
+    // NoNick: in groups, incoming messages must mention the account unless allowed.
+    if !outgoing && chat < 0 && !mentioned_account(&working, account) {
+        let allowed = account.no_nickname()
+            || account
+                .nonick_cmds()
+                .iter()
+                .any(|name| name == command.def.name || name == &lookup_name)
+            || account.nonick_users().contains(&sender_id)
+            || account.nonick_chats().contains(&chat);
+        if !allowed {
+            tracing::debug!("group message ignored: account is not mentioned and NoNick is off");
+            return Ok(());
+        }
+    }
+
+    let owners = account.owners_list();
     let sudo = account.sudo_list();
-    if !command.def.permission.allows(sender_id, owner_id, &sudo) {
+    if !command
+        .def
+        .permission
+        .allows_with(sender_id, owner_id, &owners, &sudo)
+    {
         tracing::debug!(
             "permission denied for command {}: sender={sender_id} owner={owner_id}",
             command.def.name
@@ -232,7 +316,6 @@ async fn handle_new_message(
         warn!("cannot resolve peer ref for message {}", message.id());
         return Ok(());
     };
-    let chat = sheo_tl::chat_id(&message.peer_id()).unwrap_or_default();
 
     let ctx = CommandContext {
         account: Arc::clone(account),
@@ -265,4 +348,13 @@ async fn handle_new_message(
             Ok(())
         }
     }
+}
+
+/// Whether the message text mentions one of the account usernames (NoNick check).
+fn mentioned_account(text: &str, account: &AccountRuntime) -> bool {
+    let lower = text.to_lowercase();
+    account
+        .usernames()
+        .iter()
+        .any(|name| lower.contains(&format!("@{name}")))
 }

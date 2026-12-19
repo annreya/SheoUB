@@ -171,7 +171,16 @@ pub async fn handle_incoming(
                     }
                     Err(_) => return Ok(()),
                 };
-                let username = make_username();
+                let preferred: Option<String> = account
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|store| store.get::<String>("inline.custom_bot"));
+                let username = if attempts == 1 {
+                    preferred.unwrap_or_else(make_username)
+                } else {
+                    make_username()
+                };
                 debug!("inline bot auto-create: trying username {username} (attempt {attempts})");
                 send_to_botfather(account, &username).await?;
             } else {

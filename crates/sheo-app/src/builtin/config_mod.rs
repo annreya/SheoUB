@@ -19,6 +19,7 @@ impl Module for ConfigModule {
     fn commands(&self) -> Vec<CommandDef> {
         vec![
             CommandDef::new("config", "cmd.config.desc")
+                .aliases(&["cfg", "fcfg", "configcmd"])
                 .permission(Permission::Owner)
                 .usage("[set <ключ> <значение>]"),
         ]

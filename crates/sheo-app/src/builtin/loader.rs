@@ -24,6 +24,9 @@ impl Module for LoaderModule {
             CommandDef::new("module", "cmd.module.desc")
                 .permission(Permission::Owner)
                 .usage("<модуль> <enable|disable>"),
+            CommandDef::new("togglemod", "cmd.togglemod.desc")
+                .permission(Permission::Owner)
+                .usage("<модуль>"),
         ]
     }
 
@@ -31,6 +34,7 @@ impl Module for LoaderModule {
         match ctx.command {
             "modules" => self.list(ctx).await,
             "module" => self.toggle(ctx).await,
+            "togglemod" => self.toggle_plain(ctx).await,
             _ => Ok(()),
         }
     }
@@ -115,6 +119,56 @@ impl LoaderModule {
             action == "disable"
         };
 
+        let page = Page::new()
+            .h2(format!("{} {}", theme.icons.ok, t(lang, "loader.title")))
+            .p(if disabled_now {
+                tf(lang, "loader.disabled_now", &[("name", &name)])
+            } else {
+                tf(lang, "loader.enabled_now", &[("name", &name)])
+            });
+        ctx.reply_page(page).await
+    }
+
+    /// `togglemod <module>` flips the module state without an explicit action argument.
+    async fn toggle_plain(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let lang = ctx.lang;
+        let theme = ctx.account.theme();
+        let Some(raw) = ctx.first_arg() else {
+            let page = Page::new()
+                .h2(format!("{} {}", theme.icons.warn, t(lang, "loader.title")))
+                .p(tf(lang, "loader.usage_togglemod", &[("prefix", &ctx.account.prefix())]));
+            return ctx.reply_page(page).await;
+        };
+        let name = raw.to_lowercase();
+        if name == "settings" {
+            let page = Page::new()
+                .h2(format!("{} {}", theme.icons.warn, t(lang, "loader.title")))
+                .p(t(lang, "settings.cannot_clear_settings"));
+            return ctx.reply_page(page).await;
+        }
+        if ctx.registry.module_by_name(&name).is_none() {
+            let page = Page::new()
+                .h2(format!("{} {}", theme.icons.err, t(lang, "loader.title")))
+                .p(tf(lang, "loader.unknown_module", &[("name", &name)]));
+            return ctx.reply_page(page).await;
+        }
+        let disabled_now = {
+            let mut store = ctx
+                .account
+                .store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+            let mut disabled: Vec<String> = store.get("loader.disabled").unwrap_or_default();
+            let was_disabled = disabled.iter().any(|item| item == &name);
+            if was_disabled {
+                disabled.retain(|item| item != &name);
+            } else {
+                disabled.push(name.clone());
+            }
+            store.set("loader.disabled", &disabled)?;
+            store.save()?;
+            !was_disabled
+        };
         let page = Page::new()
             .h2(format!("{} {}", theme.icons.ok, t(lang, "loader.title")))
             .p(if disabled_now {

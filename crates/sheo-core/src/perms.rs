@@ -18,6 +18,18 @@ impl Permission {
         }
     }
 
+    /// Like [`Self::allows`], but also treats extra owners (`owneradd`) as full owners.
+    pub fn allows_with(self, sender_id: i64, owner_id: i64, owners: &[i64], sudo: &[i64]) -> bool {
+        if sender_id == owner_id || owners.contains(&sender_id) {
+            return true;
+        }
+        match self {
+            Permission::Everyone => true,
+            Permission::Sudo => sudo.contains(&sender_id),
+            Permission::Owner => false,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Permission::Everyone => "everyone",

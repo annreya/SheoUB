@@ -20,9 +20,10 @@ impl Module for InfoModule {
     fn commands(&self) -> Vec<CommandDef> {
         vec![
             CommandDef::new("info", "cmd.info.desc")
-                .aliases(&["about"])
+                .aliases(&["about", "infocmd"])
                 .permission(Permission::Everyone),
             CommandDef::new("id", "cmd.id.desc").permission(Permission::Everyone),
+            CommandDef::new("ubinfo", "cmd.ubinfo.desc").permission(Permission::Everyone),
         ]
     }
 
@@ -30,6 +31,23 @@ impl Module for InfoModule {
         let lang = ctx.lang;
         let theme = ctx.account.theme();
         match ctx.command {
+            "ubinfo" => {
+                let page = Page::new()
+                    .h2(format!("{} SheoUB", theme.brand))
+                    .p(t(lang, "info.ubinfo_text"))
+                    .list(vec![
+                        t(lang, "info.ubinfo_feature_rich"),
+                        t(lang, "info.ubinfo_feature_modules"),
+                        t(lang, "info.ubinfo_feature_i18n"),
+                        t(lang, "info.ubinfo_feature_plugins"),
+                    ])
+                    .buttons(vec![vec![sheo_ui::Button::url(
+                        "GitHub",
+                        "https://github.com/annreya/SheoUB",
+                    )]])
+                    .footer(format!("v{}", env!("CARGO_PKG_VERSION")));
+                ctx.reply_page(page).await
+            }
             "info" => {
                 let account = &ctx.account;
                 let username = account
