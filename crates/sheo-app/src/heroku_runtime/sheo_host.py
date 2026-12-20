@@ -401,7 +401,12 @@ def find_handler(instance, invoked):
                 }
         if not isinstance(info, dict):
             continue
-        names = {str(info.get("name") or "").lower()} | {str(alias).lower() for alias in info.get("aliases") or []}
+        raw_name = str(info.get("name") or "")
+        names = {raw_name.lower()} | {str(alias).lower() for alias in info.get("aliases") or []}
+        if raw_name.lower().endswith("cmd") and len(raw_name) > 3:
+            names.add(raw_name[:-3].lower())
+        if name.lower().endswith("cmd") and len(name) > 3:
+            names.add(name[:-3].lower())
         if invoked in names:
             return attribute
     return None

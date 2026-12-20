@@ -259,6 +259,11 @@ pub fn parse_module(source: &str, path: &Path) -> Option<HModule> {
                         .take_while(|c| c.is_alphanumeric() || *c == '_')
                         .collect();
                     if !fn_name.is_empty() {
+                        let command_name = fn_name
+                            .strip_suffix("cmd")
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or(fn_name.as_str())
+                            .to_string();
                         let mut doc = String::new();
                         let mut look = def_index + 1;
                         while look < lines.len() {
@@ -289,11 +294,15 @@ pub fn parse_module(source: &str, path: &Path) -> Option<HModule> {
                         let aliases: Vec<String> = aliases
                             .into_iter()
                             .map(|a| a.trim().to_string())
-                            .filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case(&fn_name))
+                            .filter(|a| {
+                                !a.is_empty()
+                                    && !a.eq_ignore_ascii_case(&fn_name)
+                                    && !a.eq_ignore_ascii_case(&command_name)
+                            })
                             .collect();
-                        if !commands.iter().any(|existing| existing.name == fn_name) {
+                        if !commands.iter().any(|existing| existing.name == command_name) {
                             commands.push(HCommand {
-                                name: fn_name,
+                                name: command_name,
                                 aliases,
                                 description: command_doc,
                             });
@@ -1100,14 +1109,9 @@ fn save_py_callback(account: &Arc<AccountRuntime>, token: &str, payload: &Value)
 }
 
 pub fn take_py_callback(account: &Arc<AccountRuntime>, token: &str) -> Option<Value> {
-    let mut store = account.store.lock().ok()?;
+    let store = account.store.lock().ok()?;
     let key = format!("heroku.pycb.{token}");
-    let value: Option<Value> = store.get(&key);
-    if value.is_some() {
-        store.remove(&key);
-        let _ = store.save();
-    }
-    value
+    store.get::<Value>(&key)
 }
 
 fn build_inline_html(
@@ -1738,7 +1742,7 @@ class DemoMod(loader.Module):
         assert_eq!(meta.class_name, "DemoMod");
         assert_eq!(meta.description, "Demo module description");
         assert_eq!(meta.commands.len(), 1);
-        assert_eq!(meta.commands[0].name, "democmd");
+        assert_eq!(meta.commands[0].name, "demo");
         assert_eq!(meta.commands[0].aliases, vec!["dm".to_string()]);
         assert_eq!(meta.commands[0].description, "сделать что-то");
     }

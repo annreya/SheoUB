@@ -1076,6 +1076,36 @@ fn collect_rich_buttons(block: &tl::enums::PageBlock, out: &mut Vec<(String, Vec
                 collect_rich_buttons(child, out);
             }
         }
+        tl::enums::PageBlock::Paragraph(paragraph) => {
+            collect_rich_text_buttons(&paragraph.text, out);
+        }
+        tl::enums::PageBlock::Table(table) => {
+            for row in &table.rows {
+                let tl::enums::PageTableRow::Row(row) = row;
+                for cell in &row.cells {
+                    let tl::enums::PageTableCell::Cell(cell) = cell;
+                    if let Some(text) = &cell.text {
+                        collect_rich_text_buttons(text, out);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_rich_text_buttons(text: &tl::enums::RichText, out: &mut Vec<(String, Vec<u8>)>) {
+    match text {
+        tl::enums::RichText::TextButton(button) => {
+            if let tl::enums::InlineButtonType::Callback(callback) = &button.r#type {
+                out.push((text_of(&button.text), callback.data.clone()));
+            }
+        }
+        tl::enums::RichText::TextConcat(concat) => {
+            for child in &concat.texts {
+                collect_rich_text_buttons(child, out);
+            }
+        }
         _ => {}
     }
 }
@@ -1190,6 +1220,7 @@ fn text_of(text: &tl::enums::RichText) -> String {
         tl::enums::RichText::TextAutoPhone(t) => text_of(&t.text),
         tl::enums::RichText::TextCustomEmoji(t) => t.alt.clone(),
         tl::enums::RichText::TextMath(t) => t.source.clone(),
+        tl::enums::RichText::TextButton(t) => text_of(&t.text),
         _ => String::new(),
     }
 }

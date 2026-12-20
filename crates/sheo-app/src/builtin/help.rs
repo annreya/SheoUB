@@ -232,7 +232,48 @@ fn module_label(entry: &ModEntry, _prefix: &str) -> String {
     if entry.hidden {
         marks.push_str(" 👁");
     }
-    format!("{} {}{}", entry.icon, truncate(&entry.name, 24), marks)
+    format!("{} {}{}", entry.icon, truncate(&entry.name, 30), marks)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CommandsLayout {
+    Inline,
+    Compact,
+    Expanded,
+}
+
+fn strip_cmd_suffix(name: &str) -> String {
+    if name.len() > 3 && name.to_lowercase().ends_with("cmd") {
+        name[..name.len() - 3].to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn commands_line_html(entry: &ModEntry, prefix: &str) -> String {
+    let names: Vec<String> = command_names(entry, prefix);
+    names
+        .iter()
+        .map(|name| format!("<code>{}</code>", esc(&strip_cmd_suffix(name))))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn commands_layout(entry: &ModEntry, prefix: &str) -> CommandsLayout {
+    let names = command_names(entry, prefix);
+    let count = names.len();
+    if count == 0 {
+        return CommandsLayout::Inline;
+    }
+    let longest = names.iter().map(|n| strip_cmd_suffix(n).chars().count()).max().unwrap_or(0);
+    let total: usize = names.iter().map(|n| strip_cmd_suffix(n).chars().count() + 5).sum();
+    if count <= 4 && longest <= 18 && total <= 60 {
+        CommandsLayout::Inline
+    } else if count <= 8 && total <= 150 {
+        CommandsLayout::Compact
+    } else {
+        CommandsLayout::Expanded
+    }
 }
 
 fn module_commands_quote(entry: &ModEntry, prefix: &str) -> Option<String> {
@@ -240,12 +281,32 @@ fn module_commands_quote(entry: &ModEntry, prefix: &str) -> Option<String> {
     if names.is_empty() {
         return None;
     }
-    let body = names
+    let layout = commands_layout(entry, prefix);
+    let items = names
         .iter()
-        .map(|name| format!("<code>{}</code>", esc(name)))
-        .collect::<Vec<_>>()
-        .join(" | ");
-    Some(format!("<blockquote expandable>{body}</blockquote>\n"))
+        .map(|n| format!("<code>{}</code>", esc(&strip_cmd_suffix(n))))
+        .collect::<Vec<_>>();
+    let mut lines = String::new();
+    for chunk in items.chunks(4) {
+        if !lines.is_empty() {
+            lines.push_str("<br>");
+        }
+        lines.push_str(&chunk.join(" · "));
+    }
+    match layout {
+        CommandsLayout::Inline => Some(format!("<blockquote>{lines}</blockquote>\n")),
+        CommandsLayout::Compact => Some(format!("<blockquote>{lines}</blockquote>\n")),
+        CommandsLayout::Expanded => Some(format!("<blockquote expandable>{lines}</blockquote>\n")),
+    }
+}
+
+fn inline_module_button(entry: &ModEntry, prefix: &str, scope: i64, page: usize, filter: HelpFilter) -> String {
+    let (label, data) = module_button(entry, prefix, scope, page, filter);
+    format!(
+        "<tg-button type=\"callback_data\" data=\"{}\">{}</tg-button>",
+        crate::botapi::rich_button_data(&data),
+        esc(&label)
+    )
 }
 
 fn module_button(
@@ -318,11 +379,21 @@ fn render_home(
             core_total
         ));
         for entry in &core {
-            let button = module_button(entry, &prefix, scope, 0, filter);
-            html.push_str(&rich_button_row(std::slice::from_ref(&button)));
-            html.push('\n');
-            if let Some(quote) = module_commands_quote(entry, &prefix) {
-                html.push_str(&quote);
+            if commands_layout(entry, &prefix) == CommandsLayout::Expanded {
+                let button = module_button(entry, &prefix, scope, 0, filter);
+                html.push_str(&rich_button_row(std::slice::from_ref(&button)));
+                html.push('\n');
+                if let Some(quote) = module_commands_quote(entry, &prefix) {
+                    html.push_str(&quote);
+                }
+            } else {
+                let btn = inline_module_button(entry, &prefix, scope, 0, filter);
+                let cmds = commands_line_html(entry, &prefix);
+                if cmds.is_empty() {
+                    html.push_str(&format!("<p>{btn}</p>\n"));
+                } else {
+                    html.push_str(&format!("<p>{btn} — {cmds}</p>\n"));
+                }
             }
         }
         html.push_str("</details>\n");
@@ -334,11 +405,21 @@ fn render_home(
             loaded_total
         ));
         for entry in &loaded {
-            let button = module_button(entry, &prefix, scope, 0, filter);
-            html.push_str(&rich_button_row(std::slice::from_ref(&button)));
-            html.push('\n');
-            if let Some(quote) = module_commands_quote(entry, &prefix) {
-                html.push_str(&quote);
+            if commands_layout(entry, &prefix) == CommandsLayout::Expanded {
+                let button = module_button(entry, &prefix, scope, 0, filter);
+                html.push_str(&rich_button_row(std::slice::from_ref(&button)));
+                html.push('\n');
+                if let Some(quote) = module_commands_quote(entry, &prefix) {
+                    html.push_str(&quote);
+                }
+            } else {
+                let btn = inline_module_button(entry, &prefix, scope, 0, filter);
+                let cmds = commands_line_html(entry, &prefix);
+                if cmds.is_empty() {
+                    html.push_str(&format!("<p>{btn}</p>\n"));
+                } else {
+                    html.push_str(&format!("<p>{btn} — {cmds}</p>\n"));
+                }
             }
         }
         html.push_str("</details>\n");
@@ -395,8 +476,9 @@ fn render_module(
     };
     html.push_str(&format!("<blockquote>{description}</blockquote>\n"));
 
+    let details_open = if entry.commands.len() <= 8 { " open" } else { "" };
     html.push_str(&format!(
-        "<details><summary><b>{}</b></summary>\n",
+        "<details{details_open}><summary><b>{}</b></summary>\n",
         esc(&commands_title)
     ));
     if entry.commands.is_empty() {
@@ -1237,9 +1319,11 @@ impl HelpModule {
                     .await
                     .is_ok()
             {
+                if ctx.message_id > 0 {
+                    let _ = ctx.account.tg.delete_message(ctx.peer, ctx.message_id).await;
+                }
                 return Ok(());
             }
-            let _ = ctx.account.bot_api();
             // Compact native fallback when the inline bot is unavailable or rate-limited.
             let entries = collect_modules(&ctx.account);
             let visible: Vec<&ModEntry> = entries
@@ -1286,6 +1370,9 @@ impl HelpModule {
                     .await
                     .is_ok()
                 {
+                    if ctx.message_id > 0 {
+                        let _ = ctx.account.tg.delete_message(ctx.peer, ctx.message_id).await;
+                    }
                     return Ok(());
                 }
             }

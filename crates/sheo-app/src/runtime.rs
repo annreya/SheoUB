@@ -631,7 +631,11 @@ impl AccountRuntime {
             return self.answer_html(ctx, html, true).await;
         }
         let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-        self.send_page(ctx.peer, ctx.chat_id, &page, reply_to).await
+        self.send_page(ctx.peer, ctx.chat_id, &page, reply_to).await?;
+        if ctx.outgoing && ctx.message_id > 0 {
+            let _ = self.tg.delete_message(ctx.peer, ctx.message_id).await;
+        }
+        Ok(())
     }
 
     /// Filters HTML/text output by `ctx.grep` when the user requested `| grep <pattern>`.
@@ -711,6 +715,9 @@ impl AccountRuntime {
                 .await
                 .is_ok()
             {
+                if ctx.outgoing && ctx.message_id > 0 {
+                    let _ = self.tg.delete_message(ctx.peer, ctx.message_id).await;
+                }
                 return Ok(());
             }
         }
@@ -775,6 +782,9 @@ impl AccountRuntime {
             .await
             .is_ok()
             {
+                if ctx.outgoing && ctx.message_id > 0 {
+                    let _ = self.tg.delete_message(ctx.peer, ctx.message_id).await;
+                }
                 return Ok(());
             }
         }
