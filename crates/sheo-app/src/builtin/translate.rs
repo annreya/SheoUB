@@ -98,7 +98,7 @@ impl Module for TranslateModule {
     fn commands(&self) -> Vec<CommandDef> {
         vec![
             CommandDef::new("tr", "hk.translate._cmd_doc_tr")
-                .permission(Permission::Everyone),
+                .permission(Permission::Owner),
         ]
     }
 

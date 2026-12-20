@@ -351,7 +351,7 @@ fn module_table_row(
             format!("<blockquote>{lines}</blockquote>")
         }
     };
-    format!("<tr><td>{btn}</td><td>{commands_html}</td></tr>\n")
+    format!("<tr><td align=\"left\" valign=\"top\">{btn}</td><td align=\"left\" valign=\"top\">{commands_html}</td></tr>\n")
 }
 
 /// Renders the Rich Message help article for the chat `scope` and `page`.
@@ -464,7 +464,7 @@ fn render_module(
     if preview_enabled {
         if let Some(banner) = heroku.and_then(|module| module.banner.as_ref()) {
             html.push_str(&format!(
-                "<figure><img src=\"{}\"/></figure>\n",
+                "<blockquote><figure><img src=\"{}\"/></figure></blockquote>\n",
                 sheo_core::util::escape_attr(banner)
             ));
         }
@@ -530,8 +530,6 @@ fn render_module(
             "<blockquote>{}</blockquote>\n",
             fill(&developer_line, &[&esc(developer.trim())])
         ));
-    } else if !entry.is_heroku() {
-        html.push_str(&format!("<blockquote>{}</blockquote>\n", esc(&t(lang, "help.name"))));
     }
     if let Some(dependencies) = heroku.map(|module| &module.requires).filter(|deps| !deps.is_empty()) {
         let list = dependencies
@@ -541,13 +539,6 @@ fn render_module(
             .join(", ");
         let template = hk(lang, "loader", "depends_from");
         html.push_str(&format!("<blockquote>{}</blockquote>\n", fill(template.trim(), &[&list])));
-    }
-    if let Some(banner_url) = heroku.and_then(|module| module.banner.as_ref()) {
-        html.push_str(&format!(
-            "<p><a href=\"{}\">{}</a></p>\n",
-            sheo_core::util::escape_attr(banner_url),
-            esc(&t(lang, "help.ui_banner"))
-        ));
     }
 
     let hide_label = if entry.hidden {
@@ -767,9 +758,9 @@ pub async fn start_onboarding(account: &Arc<AccountRuntime>) {
     if done {
         return;
     }
-    let Some(api) = account.bot_api() else {
+    if account.bot_api().is_none() {
         return;
-    };
+    }
     let Ok(peer) = account.tg.self_peer().await else {
         return;
     };

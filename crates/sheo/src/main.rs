@@ -797,15 +797,20 @@ async fn cmd_selftest(
             Ok(sent) => {
                 to_delete.push(sent.id());
                 match wait_match(&mut rx, Duration::from_secs(20), |msg| {
-                    msg.id == sent.id() && msg.edited && msg.text.contains("𝙾𝚠𝚗𝚎𝚛")
+                    msg.text.contains("𝙾𝚠𝚗𝚎𝚛")
+                        && ((msg.id == sent.id() && msg.edited) || (msg.id != sent.id() && msg.rich))
                 })
                 .await
                 {
-                    Some(_) => report.add(
+                    Some(hit) => report.add(
                         ".info",
                         true,
                         started.elapsed().as_millis(),
-                        "сообщение отредактировано на месте".to_string(),
+                        if hit.id == sent.id() {
+                            "сообщение отредактировано на месте".to_string()
+                        } else {
+                            "rich-панель с баннером отправлена, команда удалена".to_string()
+                        },
                     ),
                     None => report.add(
                         ".info",

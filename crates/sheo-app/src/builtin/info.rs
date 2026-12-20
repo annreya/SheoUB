@@ -27,9 +27,9 @@ impl Module for InfoModule {
     fn commands(&self) -> Vec<CommandDef> {
         vec![
             CommandDef::new("info", "hk.heroku_info._cmd_doc_info")
-                .permission(Permission::Everyone),
+                .permission(Permission::Owner),
             CommandDef::new("ubinfo", "hk.heroku_info._cmd_doc_ubinfo")
-                .permission(Permission::Everyone),
+                .permission(Permission::Owner),
         ]
     }
 
@@ -113,6 +113,7 @@ async fn send_info_html(
     ctx: &CommandContext,
     html: String,
     photo: Option<Vec<u8>>,
+    banner_url: &str,
 ) -> anyhow::Result<()> {
     let account = &ctx.account;
     let html = account.sanitize_html(html);
@@ -122,7 +123,8 @@ async fn send_info_html(
     } else {
         None
     };
-    if ctx.outgoing && ctx.message_id > 0 {
+    let too_long_for_caption = html_to_plain(&html).chars().count() > 900;
+    if ctx.outgoing && ctx.message_id > 0 && !too_long_for_caption {
         if let Some(bytes) = photo.as_ref() {
             if account
                 .tg
@@ -133,6 +135,32 @@ async fn send_info_html(
                 return Ok(());
             }
         }
+    }
+    if too_long_for_caption && photo.is_some() && !banner_url.trim().is_empty() {
+        let rich_html = format!(
+            "<blockquote><figure><img src=\"{}\"/></figure></blockquote>\n{}",
+            sheo_core::util::escape_attr(banner_url.trim()),
+            html
+        );
+        if account.bot_api().is_some()
+            && crate::inline_panel::send_article(
+                account,
+                ctx.peer,
+                ctx.chat_id,
+                "Info",
+                "SheoUB",
+                rich_html,
+            )
+            .await
+            .is_ok()
+        {
+            if ctx.outgoing && ctx.message_id > 0 {
+                let _ = account.tg.delete_message(ctx.peer, ctx.message_id).await;
+            }
+            return Ok(());
+        }
+    }
+    if ctx.outgoing && ctx.message_id > 0 {
         if account
             .tg
             .edit_html(ctx.peer, ctx.message_id, html.clone())
@@ -165,6 +193,184 @@ async fn send_info_html(
         .send_text(ctx.peer, fallback, reply_to, false)
         .await?;
     Ok(())
+}
+
+
+fn venv_pyvenv_cfg(account: &crate::runtime::AccountRuntime) -> Option<String> {
+    for rel in ["venv/pyvenv.cfg", ".venv/pyvenv.cfg"] {
+        let path = account.paths.root.join(rel);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            for line in text.lines() {
+                if let Some(value) = line.trim().strip_prefix("version") {
+                    if let Some(rest) = value.trim_start().strip_prefix('=') {
+                        let version = rest.trim();
+                        if !version.is_empty() {
+                            return Some(version.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn htl_version(account: &crate::runtime::AccountRuntime) -> Option<String> {
+    for rel in ["venv/Lib/site-packages", ".venv/Lib/site-packages", "venv/lib/python3.14/site-packages"] {
+        let dir = account.paths.root.join(rel);
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(rest) = name.strip_prefix("herokutl-") {
+                    if let Some(version) = rest.strip_suffix(".dist-info") {
+                        return Some(version.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn kernel_version() -> String {
+    if let Ok(value) = std::env::var("OS") {
+        if !value.trim().is_empty() {
+            return value;
+        }
+    }
+    if let Ok(value) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return value.to_string();
+        }
+    }
+    os_name()
+}
+
+#[cfg(windows)]
+fn ram_usage_mb() -> Option<f64> {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    fn to_u64(ft: FileTime) -> u64 {
+        ((ft.high as u64) << 32) | ft.low as u64
+    }
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "psapi")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn GetProcessMemoryInfo(
+            process: *mut core::ffi::c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+    let mut counters = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    };
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters,
+            std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        )
+    };
+    let _ = to_u64(FileTime { low: 0, high: 0 });
+    if ok == 0 {
+        None
+    } else {
+        Some(counters.working_set_size as f64 / (1024.0 * 1024.0))
+    }
+}
+
+#[cfg(windows)]
+fn system_times() -> Option<(u64, u64, u64)> {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    fn to_u64(ft: FileTime) -> u64 {
+        ((ft.high as u64) << 32) | ft.low as u64
+    }
+    unsafe extern "system" {
+        fn GetSystemTimes(
+            idle: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    let mut idle = FileTime { low: 0, high: 0 };
+    let mut kernel = FileTime { low: 0, high: 0 };
+    let mut user = FileTime { low: 0, high: 0 };
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
+        None
+    } else {
+        Some((to_u64(idle), to_u64(kernel), to_u64(user)))
+    }
+}
+
+#[cfg(windows)]
+fn cpu_usage_percent() -> f64 {
+    use std::sync::Mutex;
+    static PREV: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
+    let Some((idle, kernel, user)) = system_times() else {
+        return 0.0;
+    };
+    let Ok(mut guard) = PREV.lock() else {
+        return 0.0;
+    };
+    let result = match *guard {
+        Some((prev_idle, prev_kernel, prev_user)) => {
+            let idle_delta = idle.saturating_sub(prev_idle);
+            let total_delta = kernel.saturating_sub(prev_kernel) + user.saturating_sub(prev_user);
+            if total_delta > 0 {
+                let busy = total_delta.saturating_sub(idle_delta);
+                (busy as f64 / total_delta as f64) * 100.0
+            } else {
+                0.0
+            }
+        }
+        None => 0.0,
+    };
+    *guard = Some((idle, kernel, user));
+    result
+}
+
+#[cfg(not(windows))]
+fn cpu_usage_percent() -> f64 {
+    0.0
+}
+
+#[cfg(not(windows))]
+fn ram_usage_mb() -> Option<f64> {
+    let text = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
+    Some(pages as f64 * 4096.0 / (1024.0 * 1024.0))
 }
 
 impl InfoModule {
@@ -209,15 +415,28 @@ impl InfoModule {
             account.id, me_name
         );
         let version = format!("<i>{}</i>", env!("CARGO_PKG_VERSION"));
+        let rust_ver = env!("SHEO_RUSTC_VERSION").to_string();
         let prefix = format!("«<code>{}</code>»", escape_html(&account.prefix()));
         let uptime = heroku_uptime(account.uptime().as_secs());
         let host_platform = os_name();
+        let kernel = kernel_version();
         let hostname = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| "unknown".to_string());
         let user = std::env::var("USERNAME")
             .or_else(|_| std::env::var("USER"))
             .unwrap_or_else(|_| "unknown".to_string());
+        let python_ver = venv_pyvenv_cfg(account).unwrap_or_else(|| "—".to_string());
+        let htl_ver = htl_version(account).unwrap_or_else(|| "—".to_string());
+        let cores = std::thread::available_parallelism()
+            .map(|value| value.get())
+            .unwrap_or(0);
+        let cpu_percent = cpu_usage_percent();
+        let cpu = format!("{cores} logical core(-s); {cpu_percent:.0}% total");
+        let cpu_usage = format!("{cpu_percent:.2}");
+        let ram_usage = ram_usage_mb()
+            .map(|mb| format!("{mb:.1} MB"))
+            .unwrap_or_else(|| "—".to_string());
         let upd = t(lang, "hk.heroku_info.up-to-date");
         let banner_trimmed = banner_url.trim().to_string();
         let ping = format!("{:.3}", start.elapsed().as_secs_f64() * 1000.0);
@@ -230,18 +449,19 @@ impl InfoModule {
             ("platform", host_platform.clone()),
             ("platform_emoji", platform_emoji(true)),
             ("upd", upd.clone()),
-            ("python_ver", "—".to_string()),
+            ("python_ver", escape_html(&python_ver)),
             ("uptime", uptime.clone()),
-            ("cpu_usage", "0.00".to_string()),
-            ("ram_usage", "—".to_string()),
+            ("cpu_usage", cpu_usage.clone()),
+            ("ram_usage", escape_html(&ram_usage)),
             ("branch", "main".to_string()),
             ("hostname", hostname.clone()),
             ("user", user.clone()),
             ("os", host_platform.clone()),
-            ("kernel", "—".to_string()),
-            ("htl_ver", "—".to_string()),
+            ("kernel", escape_html(&kernel)),
+            ("htl_ver", escape_html(&htl_ver)),
+            ("rust_ver", escape_html(&rust_ver)),
             ("git_status", String::new()),
-            ("cpu", "—".to_string()),
+            ("cpu", escape_html(&cpu)),
             ("ping", ping.clone()),
             ("img", String::new()),
         ];
@@ -289,11 +509,17 @@ impl InfoModule {
         if custom_message.is_some() {
             html = html.replace("\r\n", "<br>").replace('\n', "<br>");
         }
+        if !template.contains("{rust_ver}") {
+            html.push_str(&format!(
+                "\n<blockquote>🦀 <b>Rust</b>: <code>{}</code></blockquote>",
+                escape_html(&rust_ver)
+            ));
+        }
         let photo = if banner_trimmed.is_empty() {
             None
         } else {
             fetch_banner_bytes(account, &banner_trimmed).await
         };
-        send_info_html(ctx, html, photo).await
+        send_info_html(ctx, html, photo, &banner_trimmed).await
     }
 }
