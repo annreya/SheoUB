@@ -162,7 +162,7 @@ impl TestModule {
                         &hk_test(lang, "bad_module"),
                         &[&escape_html(raw_name)],
                     );
-                    return ctx.reply_text(html_to_plain(&html)).await;
+                    return ctx.account.answer_html(ctx, html, true).await;
                 }
             }
         }
@@ -172,7 +172,7 @@ impl TestModule {
                 &hk_test(lang, "set_loglevel"),
                 &[("prefix", &escape_html(&prefix))],
             );
-            return ctx.reply_text(html_to_plain(&html)).await;
+            return ctx.account.answer_html(ctx, html, true).await;
         };
         let named_level = level_display_name(level);
         let mods_suffix: String = raw_modules
@@ -189,7 +189,7 @@ impl TestModule {
                     ("mods", &escape_html(&mods_suffix)),
                 ],
             );
-            return ctx.reply_text(html_to_plain(&html)).await;
+            return ctx.account.answer_html(ctx, html, true).await;
         }
 
         let threshold = level;
@@ -215,7 +215,7 @@ impl TestModule {
                 &hk_test(lang, "no_logs"),
                 &[&escape_html(&named_level)],
             );
-            return ctx.reply_text(html_to_plain(&html)).await;
+            return ctx.account.answer_html(ctx, html, true).await;
         }
 
         let logs = entries
@@ -249,7 +249,7 @@ impl TestModule {
     async fn clear_logs(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         log_buffer::clear();
         let html = hk_test(ctx.lang, "logs_cleared");
-        ctx.reply_text(html_to_plain(&html)).await
+        ctx.account.answer_html(ctx, html, true).await
     }
 
     async fn suspend(&self, ctx: &CommandContext) -> anyhow::Result<()> {
@@ -260,10 +260,10 @@ impl TestModule {
         );
         let raw = ctx.args.trim();
         let Ok(seconds) = raw.parse::<f64>() else {
-            return ctx.reply_text(html_to_plain(&invalid)).await;
+            return ctx.account.answer_html(ctx, invalid, true).await;
         };
         if !(0.0..=3_153_600_000.0).contains(&seconds) {
-            return ctx.reply_text(html_to_plain(&invalid)).await;
+            return ctx.account.answer_html(ctx, invalid, true).await;
         }
         let formatted = if seconds.fract() == 0.0 {
             format!("{}", seconds as i64)
@@ -271,11 +271,11 @@ impl TestModule {
             format!("{seconds}")
         };
         let html = fill_placeholders(&hk_test(lang, "suspended"), &[&escape_html(&formatted)]);
-        ctx.reply_text(html_to_plain(&html)).await?;
+        ctx.account.answer_html(ctx, html, true).await?;
         if seconds > 0.0 {
             tokio::time::sleep(std::time::Duration::from_secs_f64(seconds)).await;
         }
         let html = hk_test(lang, "unsuspended");
-        ctx.reply_text(html_to_plain(&html)).await
+        ctx.account.answer_html(ctx, html, true).await
     }
 }

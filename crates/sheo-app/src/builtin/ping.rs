@@ -94,31 +94,50 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if rich_mode {
-        let rich = ctx
-            .account
-            .sanitize_html(format!("<p>{}</p>", message.replace("\r\n", "<br>").replace('\n', "<br>")));
-        let fallback = ctx
-            .account
-            .sanitize_text(sheo_core::util::html_to_plain(&message));
+    let block = format!(
+        "<p>{}</p>",
+        message.replace("\r\n", "<br>").replace('\n', "<br>")
+    );
+    let rich = ctx.account.sanitize_html(block);
+    let fallback = ctx
+        .account
+        .sanitize_text(sheo_core::util::html_to_plain(&message));
+    if ctx.account.rich_view() {
         if ctx
             .account
             .tg
-            .edit_rich(peer, target_id, rich, Some(fallback.clone()))
+            .edit_rich(peer, target_id, rich.clone(), Some(fallback.clone()))
             .await
             .is_ok()
         {
             return Ok(());
         }
-        let _ = ctx.account.tg.edit_html(peer, target_id, fallback).await;
-        return Ok(());
+        if ctx.account.bot_api().is_some() {
+            let title = "Ping";
+            let plain = sheo_core::util::html_to_plain(&rich);
+            let desc = plain.lines().next().unwrap_or("Ping").to_string();
+            if crate::inline_panel::send_article(
+                &ctx.account,
+                ctx.peer,
+                ctx.chat_id,
+                title,
+                &sheo_core::util::truncate(&desc, 120),
+                rich.clone(),
+            )
+            .await
+            .is_ok()
+            {
+                let _ = ctx.account.tg.delete_message(peer, target_id).await;
+                return Ok(());
+            }
+        }
     }
-
     let html = ctx.account.sanitize_html(message);
     if ctx.account.tg.edit_html(peer, target_id, html.clone()).await.is_err() {
         let fallback = ctx.account.sanitize_text(sheo_core::util::html_to_plain(&html));
         let _ = ctx.account.tg.edit_html(peer, target_id, fallback).await;
     }
+    let _ = rich_mode;
     Ok(())
 }
 

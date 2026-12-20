@@ -1,4 +1,4 @@
-//! Telegram MTProto layer for SheoUB built on `grammers` (layer 237, rich messages included).
+﻿//! Telegram MTProto layer for SheoUB built on `grammers` (layer 237, rich messages included).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -412,6 +412,23 @@ impl AccountClient {
         Ok(())
     }
 
+    /// Clicks a callback button embedded in a Rich Message (sends messages.getBotCallbackAnswer).
+    pub async fn click_rich_button(
+        &self,
+        peer: PeerRef,
+        message_id: i32,
+        data: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        let request = tl::functions::messages::GetBotCallbackAnswer {
+            game: false,
+            peer: peer.into(),
+            msg_id: message_id,
+            data: Some(data),
+            password: None,
+        };
+        self.client.invoke(&request).await?;
+        Ok(())
+    }
     /// Edits a message with plain text.
     pub async fn edit_text(
         &self,

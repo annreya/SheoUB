@@ -1122,6 +1122,7 @@ pub async fn run_command(ctx: &CommandContext) -> anyhow::Result<()> {
                 .iter()
                 .filter_map(|part| parse_update(module, part, None, false)),
         );
+        let mut last_opt: Option<&Opt> = None;
         for (option, value) in updates {
             let Some(opt) = option_def(module, &option) else {
                 let mut html = lines.join("\n");
@@ -1129,7 +1130,13 @@ pub async fn run_command(ctx: &CommandContext) -> anyhow::Result<()> {
                     html.push_str("\n\n");
                 }
                 html.push_str(&no_option_text(account, module, &option));
-                return account.answer_html(ctx, html, false).await;
+                return send_menu(
+                    account,
+                    ctx,
+                    html.clone(),
+                    sheo_core::util::html_to_plain(&account.sanitize_html(html)),
+                )
+                .await;
             };
             match set_val(account, module, opt, &value) {
                 Ok(_) => {
@@ -1143,6 +1150,7 @@ pub async fn run_command(ctx: &CommandContext) -> anyhow::Result<()> {
                         ],
                     );
                     lines.push(saved);
+                    last_opt = Some(opt);
                 }
                 Err(error) => {
                     let mut html = lines.join("\n");
@@ -1150,11 +1158,28 @@ pub async fn run_command(ctx: &CommandContext) -> anyhow::Result<()> {
                         html.push_str("\n\n");
                     }
                     html.push_str(&fill_placeholders(&hk(lang, "validation_error"), &[&escape_html(&error)]));
-                    return account.answer_html(ctx, html, false).await;
+                    html.push('\n');
+                    html.push_str(&button(
+                        &hk(lang, "back_btn"),
+                        &format!("g:opt:{}:{}", module.id, opt.id),
+                    ));
+                    return send_menu(
+                        account,
+                        ctx,
+                        html.clone(),
+                        sheo_core::util::html_to_plain(&account.sanitize_html(html)),
+                    )
+                    .await;
                 }
             }
         }
-        return account.answer_html(ctx, lines.join("\n"), false).await;
+        let mut html = lines.join("\n");
+        if last_opt.is_some() {
+            html.push('\n');
+            html.push_str(&nav_html(lang, Some(&format!("g:mod:{}", module.id))));
+        }
+        let fallback = sheo_core::util::html_to_plain(&account.sanitize_html(html.clone()));
+        return send_menu(account, ctx, html, fallback).await;
     }
     if args_s.len() == 1 {
         let html = render_module(account, module.id).unwrap_or_else(|| render_root(account));

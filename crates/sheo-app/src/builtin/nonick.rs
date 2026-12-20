@@ -1,11 +1,10 @@
-//! Port of Heroku `heroku_settings.py`: `.settings` inline menu and NoNick commands.
+﻿//! Port of Heroku `heroku_settings.py`: `.settings` inline menu and NoNick commands.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use sheo_core::util::escape_html;
 use sheo_core::{Lang, Permission, t};
-use sheo_tl::PeerRef;
 
 use crate::botapi::BotApi;
 use crate::registry::{CommandContext, CommandDef, Module};

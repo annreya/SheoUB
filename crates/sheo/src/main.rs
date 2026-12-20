@@ -67,7 +67,12 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .thread_stack_size(32 * 1024 * 1024)
         .build()?;
-    runtime.block_on(async_main())
+    runtime.block_on(async move {
+        match tokio::spawn(async_main()).await {
+            Ok(result) => result,
+            Err(err) => Err(anyhow::anyhow!("main task failed: {err}")),
+        }
+    })
 }
 
 async fn async_main() -> anyhow::Result<()> {
@@ -489,6 +494,7 @@ struct ObservedMessage {
     id: i32,
     text: String,
     rich: bool,
+    buttons: Vec<(String, Vec<u8>)>,
     edited: bool,
     outgoing: bool,
 }
@@ -509,6 +515,7 @@ fn observe_update(update: &grammers_client::update::Update) -> Option<ObservedMe
         id: msg.id(),
         text,
         rich: msg.rich_message().is_some(),
+        buttons: sheo_tl::rich_callback_buttons(msg),
         edited,
         outgoing: msg.outgoing(),
     })
@@ -601,6 +608,7 @@ impl TestReport {
     fn add(&mut self, name: &str, ok: bool, elapsed_ms: u128, note: String) {
         let mark = if ok { "✓" } else { "✗" };
         println!("  {mark} {name}: {note} ({elapsed_ms} мс)");
+        let _ = std::io::stdout().flush();
         self.results.push((name.to_string(), ok, elapsed_ms, note));
     }
 
@@ -648,7 +656,11 @@ async fn run_command_step(
                         format!(
                             "«{}…»{}",
                             truncate(&hit.text.replace('\n', " "), 60),
-                            if hit.rich { " [rich]" } else { "" }
+                            if hit.rich {
+                                format!(" [rich, {} btn]", hit.buttons.len())
+                            } else {
+                                String::new()
+                            }
                         ),
                     );
                 }
@@ -795,6 +807,26 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
+        ".cfg",
+        "Выберите раздел",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".cfg settings",
+        "Выберите параметр для модуля",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
         ".help",
         "Модулей",
     )
@@ -910,7 +942,11 @@ async fn cmd_selftest(
                                     format!(
                                         "«{}…»{}",
                                         truncate(&hit.text.replace('\n', " "), 80),
-                                        if hit.rich { " [rich]" } else { "" }
+                                        if hit.rich {
+                                format!(" [rich, {} btn]", hit.buttons.len())
+                            } else {
+                                String::new()
+                            }
                                     ),
                                 );
                             }
@@ -937,6 +973,91 @@ async fn cmd_selftest(
         "Проверяет скорость отклика",
     )
     .await;
+
+    // Rich button callback: open the Test module card from the `.help` home panel.
+    {
+        drain_observed(&mut rx);
+        let started = Instant::now();
+        match account
+            .tg
+            .send_text(peer, ".help".to_string(), None, false)
+            .await
+        {
+            Ok(sent) => {
+                to_delete.push(sent.id());
+                match wait_match(&mut rx, Duration::from_secs(15), |msg| {
+                    msg.rich && msg.text.contains("Модулей") && msg.id != sent.id()
+                })
+                .await
+                {
+                    Some(hit) => {
+                        to_delete.push(hit.id);
+                        let button = hit
+                            .buttons
+                            .iter()
+                            .find(|(label, _)| label.to_lowercase().contains("test"))
+                            .cloned();
+                        match button {
+                            Some((label, data)) => {
+                                match account.tg.click_rich_button(peer, hit.id, data).await {
+                                    Ok(()) => {
+                                        match wait_match(&mut rx, Duration::from_secs(10), |msg| {
+                                            msg.id == hit.id
+                                                && msg.edited
+                                                && msg.text.contains("Операции, связанные с самотестированием")
+                                        })
+                                        .await
+                                        {
+                                            Some(edited) => report.add(
+                                                ".help → кнопка test",
+                                                true,
+                                                started.elapsed().as_millis(),
+                                                format!(
+                                                    "«{}» [rich, {} btn]",
+                                                    truncate(&edited.text.replace('\n', " "), 50),
+                                                    edited.buttons.len()
+                                                ),
+                                            ),
+                                            None => report.add(
+                                                ".help → кнопка test",
+                                                false,
+                                                started.elapsed().as_millis(),
+                                                format!("панель не обновилась после клика по «{label}»"),
+                                            ),
+                                        }
+                                    }
+                                    Err(err) => report.add(
+                                        ".help → кнопка test",
+                                        false,
+                                        started.elapsed().as_millis(),
+                                        format!("клик не отправлен: {err}"),
+                                    ),
+                                }
+                            }
+                            None => report.add(
+                                ".help → кнопка test",
+                                false,
+                                started.elapsed().as_millis(),
+                                "в rich-сообщении нет кнопки test".to_string(),
+                            ),
+                        }
+                    }
+                    None => report.add(
+                        ".help → кнопка test",
+                        false,
+                        started.elapsed().as_millis(),
+                        "нет rich-панели .help".to_string(),
+                    ),
+                }
+            }
+            Err(err) => report.add(
+                ".help → кнопка test",
+                false,
+                started.elapsed().as_millis(),
+                format!("ошибка отправки: {err}"),
+            ),
+        }
+    }
     run_command_step(
         &account,
         peer,

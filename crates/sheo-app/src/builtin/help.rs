@@ -1,16 +1,23 @@
-﻿//! Port of Heroku `help.py`: module/command help, hidden modules, support links.
-//! Rich output is preserved because SheoUB renders the interface with Rich messages.
+﻿//! Help: textual reference plus an interactive Rich Message article with module buttons.
+//!
+//! The panel is a Bot API Rich Message (`sendRichMessage`): an article with headings,
+//! paragraphs, `<details>` blocks and `<tg-button-row>` rich buttons. Callback queries
+//! (URL-safe base64 `data`) are handled by [`handle_callback`], which edits the article
+//! in place. Module card actions: send file (Heroku modules), hide/show in help,
+//! enable/disable and unload (Heroku modules).
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use sheo_core::util::{escape_html, html_to_plain};
-use sheo_core::{Lang, Permission, t};
+use sheo_core::util::truncate;
+use sheo_core::{Permission, t, tf};
+use sheo_tl::PeerRef;
+use sheo_ui::{Block, Button, Page};
 
-use crate::botapi::BotApi;
-use crate::heroku_mods;
-use crate::registry::{CommandContext, CommandDef, Module, RegisteredCommand};
+use crate::botapi::{BotApi, esc, rich_article_result, rich_button_row};
+use crate::heroku_mods::{self, HModule};
+use crate::registry::{CommandContext, CommandDef, Module};
 use crate::runtime::AccountRuntime;
 
 pub struct HelpModule;
@@ -22,793 +29,499 @@ impl Module for HelpModule {
     }
 
     fn description_key(&self) -> &'static str {
-        "hk.help._cls_doc"
+        "module.help.desc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("help", "hk.help._cmd_doc_help")
-                .permission(Permission::Everyone),
-            CommandDef::new("helphide", "hk.help._cmd_doc_helphide")
-                .permission(Permission::Owner),
-            CommandDef::new("support", "hk.help._cmd_doc_support")
-                .permission(Permission::Everyone),
+            CommandDef::new("help", "cmd.help.desc")
+                .aliases(&["h", "commands"])
+                .permission(Permission::Everyone)
+                .usage("<команда|модуль>"),
+            CommandDef::new("helphide", "cmd.helphide.desc")
+                .permission(Permission::Owner)
+                .usage("<модуль…>"),
+            CommandDef::new("support", "cmd.support.desc").permission(Permission::Everyone),
         ]
     }
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
-            "help" => self.help(ctx).await,
             "helphide" => self.helphide(ctx).await,
             "support" => self.support(ctx).await,
-            _ => Ok(()),
+            _ => self.help(ctx).await,
         }
     }
 }
 
-fn hk(lang: Lang, key: &str) -> String {
-    t(lang, &format!("hk.help.{key}"))
+#[derive(Clone)]
+struct ModEntry {
+    key: String,
+    hidden_key: String,
+    name: String,
+    description: String,
+    icon: String,
+    heroku: Option<HModule>,
+    commands: Vec<(String, String)>,
+    hidden: bool,
+    disabled: bool,
 }
 
-fn hk_raw(lang: Lang, key: &str) -> Option<String> {
-    let full = format!("hk.help.{key}");
-    let value = t(lang, &full);
-    if value == full {
-        None
-    } else {
-        Some(value)
+impl ModEntry {
+    fn is_heroku(&self) -> bool {
+        self.heroku.is_some()
     }
 }
 
-fn store_string(account: &AccountRuntime, key: &str) -> Option<String> {
-    account
-        .store
-        .lock()
-        .ok()
-        .and_then(|store| store.get::<String>(key))
-        .filter(|value| !value.is_empty())
-}
-
-fn store_bool(account: &AccountRuntime, key: &str, default: bool) -> bool {
-    account
-        .store
-        .lock()
-        .ok()
-        .and_then(|store| store.get::<bool>(key))
-        .unwrap_or(default)
-}
-
-fn config_string(account: &AccountRuntime, option: &str, default: &str) -> String {
-    store_string(account, &format!("help.{option}")).unwrap_or_else(|| default.to_string())
-}
-
-fn config_bool(account: &AccountRuntime, option: &str, default: bool) -> bool {
-    store_bool(account, &format!("help.{option}"), default)
-}
-
-/// Maps Rust module names to Heroku language-pack module sections.
-pub fn hk_module_name(module: &str) -> &str {
-    match module {
-        "info" => "heroku_info",
-        "config" => "heroku_config",
-        "security" => "heroku_security",
-        "backup" => "heroku_backup",
-        "nonick" | "heroku_settings" => "heroku_settings",
-        "inline" | "inline_stuff" => "inline_stuff",
-        "lang" | "translations" => "translations",
-        "ai" => "ai",
-        other => other,
+/// Builds the list of all modules: built-in registry modules and Heroku (Python) modules.
+fn collect_modules(account: &AccountRuntime) -> Vec<ModEntry> {
+    let lang = account.lang();
+    let theme = account.theme();
+    let prefix = account.prefix();
+    let hidden = account.hidden_modules();
+    let mut out = Vec::new();
+    for module in account.registry.modules() {
+        let commands = account
+            .registry
+            .commands_of(module.name())
+            .into_iter()
+            .map(|command| {
+                let usage = command
+                    .def
+                    .usage
+                    .map(|u| format!(" {u}"))
+                    .unwrap_or_default();
+                (
+                    format!("{prefix}{}{usage}", command.def.name),
+                    t(lang, command.def.description_key),
+                )
+            })
+            .collect();
+        out.push(ModEntry {
+            key: format!("n:{}", module.name()),
+            hidden_key: module.name().to_string(),
+            name: module.name().to_string(),
+            description: t(lang, module.description_key()),
+            icon: theme.icons.module.clone(),
+            heroku: None,
+            commands,
+            hidden: hidden.iter().any(|item| item == module.name()),
+            disabled: account.is_module_disabled(module.name()),
+        });
     }
-}
-
-/// Human module name as shown in Heroku help.
-pub fn module_display_name(module: &str) -> String {
-    match module {
-        "help" => "Help".to_string(),
-        "test" | "ping" => "Test".to_string(),
-        "info" => "HerokuInfo".to_string(),
-        "settings" => "Settings".to_string(),
-        "loader" => "Loader".to_string(),
-        "security" => "HerokuSecurity".to_string(),
-        "backup" => "HerokuBackup".to_string(),
-        "config" => "HerokuConfig".to_string(),
-        "translate" => "Translator".to_string(),
-        "quickstart" => "Quickstart".to_string(),
-        "nonick" | "heroku_settings" => "HerokuSettings".to_string(),
-        "inline" | "inline_stuff" => "InlineStuff".to_string(),
-        "lang" | "translations" => "Translations".to_string(),
-        "ai" => "AI".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn module_doc(lang: Lang, module: &dyn Module) -> String {
-    let hex = hk_module_name(module.name());
-    let key = format!("hk.{hex}._cls_doc");
-    let value = t(lang, &key);
-    if value != key {
-        return value;
-    }
-    let fallback = t(lang, module.description_key());
-    if fallback == module.description_key() {
-        String::new()
-    } else {
-        fallback
-    }
-}
-
-fn command_doc(lang: Lang, module_name: &str, command: &str, fallback_key: &str) -> String {
-    let hex = hk_module_name(module_name);
-    let key = format!("hk.{hex}._cmd_doc_{command}");
-    let value = t(lang, &key);
-    if value != key {
-        return value;
-    }
-    let fallback = t(lang, fallback_key);
-    if fallback == fallback_key {
-        hk(lang, "undoc")
-    } else {
-        fallback
-    }
-}
-
-fn allowed_for(ctx: &CommandContext, def: &CommandDef, owners: &[i64], sudo: &[i64]) -> bool {
-    def.permission
-        .allows_with(ctx.sender_id, ctx.account.id, owners, sudo)
-}
-
-fn hidden_list(account: &AccountRuntime) -> Vec<String> {
-    account
-        .store
-        .lock()
-        .ok()
-        .and_then(|store| store.get::<Vec<String>>("help.hidden"))
-        .unwrap_or_default()
-}
-
-fn set_hidden(account: &AccountRuntime, list: &[String]) -> anyhow::Result<()> {
-    let mut store = account
-        .store
-        .lock()
-        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-    store.set("help.hidden", &list.to_vec())?;
-    store.save()?;
-    Ok(())
-}
-
-fn is_hidden(list: &[String], name: &str, module_id: &str) -> bool {
-    list.iter().any(|item| {
-        let clean = item
-            .rsplit(':')
-            .next()
-            .unwrap_or(item.as_str());
-        clean.eq_ignore_ascii_case(name)
-            || clean.eq_ignore_ascii_case(module_id)
-            || item.eq_ignore_ascii_case(name)
-    })
-}
-
-fn all_aliases(account: &AccountRuntime, command: &str, def: &CommandDef) -> Vec<String> {
-    let mut out: Vec<String> = def.aliases.iter().map(|alias| (*alias).to_string()).collect();
-    for (alias, target) in account.aliases() {
-        let target_name = target.split_whitespace().next().unwrap_or("");
-        if target_name.eq_ignore_ascii_case(command) && !out.iter().any(|item| item == &alias) {
-            out.push(alias);
-        }
+    for module in heroku_mods::scan(account) {
+        let hidden_key = format!("py:{}", module.stem.to_lowercase());
+        let commands = module
+            .commands
+            .iter()
+            .map(|command| {
+                let mut label = format!("{prefix}{}", command.name);
+                if !command.aliases.is_empty() {
+                    let aliases = command
+                        .aliases
+                        .iter()
+                        .map(|alias| format!("{prefix}{alias}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    label.push_str(&format!(" ({aliases})"));
+                }
+                (label, command.description.clone())
+            })
+            .collect();
+        out.push(ModEntry {
+            key: format!("py:{}", module.stem),
+            hidden: hidden.iter().any(|item| item == &hidden_key),
+            hidden_key,
+            name: module.name.clone(),
+            description: module.description.clone(),
+            icon: "🐍".to_string(),
+            disabled: module.disabled,
+            commands,
+            heroku: Some(module),
+        });
     }
     out
 }
 
-async fn answer_html(
-    ctx: &CommandContext,
-    html: &str,
-    fallback: Option<String>,
-) -> anyhow::Result<()> {
-    let html = ctx.account.sanitize_html(html.to_string());
-    let plain = fallback
-        .unwrap_or_else(|| html_to_plain(&html))
-        .trim()
-        .to_string();
-    if ctx.outgoing && ctx.message_id > 0 {
-        if ctx.account.rich_view() {
-            if ctx
-                .account
-                .tg
-                .edit_rich(ctx.peer, ctx.message_id, html.clone(), Some(plain.clone()))
-                .await
-                .is_ok()
-            {
-                return Ok(());
+fn entry_by_key(account: &AccountRuntime, key: &str) -> Option<ModEntry> {
+    collect_modules(account).into_iter().find(|entry| entry.key == key)
+}
+
+/// Returns a string from the Heroku language pack (`hk.<section>.<key>`).
+fn hk(lang: sheo_core::Lang, section: &str, key: &str) -> String {
+    t(lang, &format!("hk.{section}.{key}"))
+}
+
+/// Replaces Heroku-style positional `{}` placeholders one by one.
+fn fill(template: &str, args: &[&str]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    for arg in args {
+        if let Some(index) = rest.find("{}") {
+            out.push_str(&rest[..index]);
+            out.push_str(arg);
+            rest = &rest[index + 2..];
+        } else {
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+const HELP_PAGE_SIZE: usize = 28;
+
+fn push_button_rows(html: &mut String, buttons: &[(String, String)], columns: usize) {
+    let columns = columns.max(1);
+    for chunk in buttons.chunks(columns) {
+        html.push_str(&rich_button_row(chunk));
+        html.push('\n');
+    }
+}
+
+
+
+fn is_service(entry: &ModEntry) -> bool {
+    entry.heroku.is_none()
+}
+
+fn module_button(entry: &ModEntry, scope: i64, page: usize) -> (String, String) {
+    let mut marks = String::new();
+    if entry.disabled {
+        marks.push_str(" ⛔");
+    }
+    if entry.hidden {
+        marks.push_str(" 👁");
+    }
+    (
+        format!("{} {}{}", entry.icon, truncate(&entry.name, 24), marks),
+        format!("h:m:{scope}:{page}:{}", entry.key),
+    )
+}
+
+/// Renders the Rich Message help article for the chat `scope` and `page`.
+///
+/// Regular (Heroku/Python) modules come first; built-in service modules are collapsed under
+/// their own heading. At most [`HELP_PAGE_SIZE`] buttons per page, 3 columns per row.
+fn render_home(account: &AccountRuntime, scope: i64, page: usize) -> String {
+    let lang = account.lang();
+    let theme = account.theme();
+    let columns = account.help_columns();
+    let entries = collect_modules(account);
+    let hidden_count = entries.iter().filter(|entry| entry.hidden).count();
+    let modules_count = entries.len().to_string();
+    let hidden_text = hidden_count.to_string();
+    let header = fill(&hk(lang, "help", "all_header"), &[&modules_count, &hidden_text]);
+    let mut html = format!(
+        "<h1>{} {}</h1>\n<p>{header}</p>\n",
+        theme.icons.module,
+        esc(&hk(lang, "help", "name")),
+    );
+
+    let mut core: Vec<&ModEntry> = entries.iter().filter(|entry| is_service(entry)).collect();
+    let mut loaded: Vec<&ModEntry> = entries.iter().filter(|entry| !is_service(entry)).collect();
+    core.sort_by_key(|entry| entry.name.to_lowercase());
+    loaded.sort_by_key(|entry| entry.name.to_lowercase());
+    let core_total = core.len();
+    let loaded_total = loaded.len();
+    let ordered: Vec<&ModEntry> = core.into_iter().chain(loaded).collect();
+    let page_count = ordered.len().div_ceil(HELP_PAGE_SIZE).max(1);
+    let page = page.min(page_count - 1);
+    let start = page * HELP_PAGE_SIZE;
+    let page_entries: Vec<&ModEntry> = ordered
+        .into_iter()
+        .skip(start)
+        .take(HELP_PAGE_SIZE)
+        .collect();
+
+    let core_buttons: Vec<(String, String)> = page_entries
+        .iter()
+        .filter(|entry| is_service(entry))
+        .map(|entry| module_button(entry, scope, page))
+        .collect();
+    let loaded_buttons: Vec<(String, String)> = page_entries
+        .iter()
+        .filter(|entry| !is_service(entry))
+        .map(|entry| module_button(entry, scope, page))
+        .collect();
+
+    if !core_buttons.is_empty() {
+        html.push_str(&format!(
+            "<details open><summary><b>{} ({})</b></summary>\n",
+            esc(&hk(lang, "help", "rich_core")),
+            core_total
+        ));
+        push_button_rows(&mut html, &core_buttons, columns);
+        html.push_str("</details>\n");
+    }
+    if !loaded_buttons.is_empty() {
+        let open = if core_buttons.is_empty() { " open" } else { "" };
+        html.push_str(&format!(
+            "<details{open}><summary><b>{} ({})</b></summary>\n",
+            esc(&hk(lang, "help", "rich_modules")),
+            loaded_total
+        ));
+        push_button_rows(&mut html, &loaded_buttons, columns);
+        html.push_str("</details>\n");
+    }
+    if core_buttons.is_empty() && loaded_buttons.is_empty() {
+        html.push_str(&format!(
+            "<p><b>{}</b></p>\n",
+            esc(&hk(lang, "help", "rich_modules"))
+        ));
+    }
+    if page_count > 1 {
+        let indicator = fill(
+            &t(lang, "help.page_indicator"),
+            &[&(page + 1).to_string(), &page_count.to_string()],
+        );
+        html.push_str(&format!("<p>{}</p>\n", esc(&indicator)));
+        let mut nav: Vec<(String, String)> = Vec::new();
+        if page > 0 {
+            nav.push((
+                t(lang, "help.prev_page"),
+                format!("h:home:{scope}:{}", page - 1),
+            ));
+        }
+        if page + 1 < page_count {
+            nav.push((
+                t(lang, "help.next_page"),
+                format!("h:home:{scope}:{}", page + 1),
+            ));
+        }
+        if !nav.is_empty() {
+            html.push_str(&rich_button_row(&nav));
+            html.push('\n');
+        }
+    }
+    account.sanitize_html(html)
+}
+
+/// Renders a module card Rich Message article: quoted description and commands, meta info
+/// (banner, developer, version, dependencies) and action buttons.
+fn render_module(account: &AccountRuntime, key: &str, scope: i64, page: usize) -> Option<String> {
+    let lang = account.lang();
+    let entry = entry_by_key(account, key)?;
+    let undoc = hk(lang, "help", "undoc");
+    let commands_title = hk(lang, "help", "rich_commands");
+    let core_notice = hk(lang, "help", "core_notice");
+    let heroku = entry.heroku.as_ref();
+
+    let mut html = String::new();
+    if let Some(banner) = heroku.and_then(|module| module.banner.as_ref()) {
+        html.push_str(&format!(
+            "<p><a href=\"{}\">{}</a></p>\n",
+            sheo_core::util::escape_attr(banner),
+            esc(&t(lang, "help.ui_banner"))
+        ));
+    }
+    let version = heroku
+        .and_then(|module| module.version.as_ref())
+        .map(|version| format!(" <code>(v{})</code>", esc(version)))
+        .unwrap_or_default();
+    html.push_str(&format!("<h1>{} {}{version}</h1>\n", entry.icon, esc(&entry.name)));
+
+    let description = if entry.description.trim().is_empty() {
+        undoc.clone()
+    } else {
+        esc(entry.description.trim()).replace('\n', "<br>")
+    };
+    html.push_str(&format!("<blockquote>{description}</blockquote>\n"));
+
+    let status = if entry.disabled {
+        format!("⛔ {}", t(lang, "common.disabled"))
+    } else {
+        format!("✅ {}", t(lang, "common.enabled"))
+    };
+    let mut meta = format!("{}: {status}", esc(&t(lang, "help.ui_status")));
+    if entry.hidden {
+        meta.push_str(&format!(" · 👁 {}", t(lang, "help.ui_hidden_mark")));
+    }
+    html.push_str(&format!("<p><i>{meta}</i></p>\n"));
+
+    if let Some(developer) = heroku.and_then(|module| module.developer.as_ref()) {
+        let developer_line = hk(lang, "help", "developer");
+        html.push_str(&format!(
+            "<p>{}</p>\n",
+            fill(&developer_line, &[&esc(developer.trim())])
+        ));
+    }
+    if let Some(dependencies) = heroku.map(|module| &module.requires).filter(|deps| !deps.is_empty()) {
+        let list = dependencies
+            .iter()
+            .map(|dependency| format!("<code>{}</code>", esc(dependency)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let template = hk(lang, "loader", "depends_from");
+        html.push_str(&format!("<p>{}</p>\n", fill(template.trim(), &[&list])));
+    }
+
+    html.push_str(&format!(
+        "<details open><summary><b>{}</b></summary>\n",
+        esc(&commands_title)
+    ));
+    if entry.commands.is_empty() {
+        html.push_str(&format!("<blockquote>{}</blockquote>\n", esc(&t(lang, "help.ui_no_commands"))));
+    } else {
+        let mut lines = String::new();
+        for (command, description) in &entry.commands {
+            if lines.chars().count() > 24000 {
+                lines.push_str("<br>…");
+                break;
             }
+            if !lines.is_empty() {
+                lines.push_str("<br>");
+            }
+            let desc = if description.is_empty() {
+                undoc.clone()
+            } else {
+                esc(description)
+            };
+            lines.push_str(&format!("<code>{}</code> — {desc}", esc(command)));
         }
-        if ctx
-            .account
-            .tg
-            .edit_html(ctx.peer, ctx.message_id, html.clone())
-            .await
-            .is_ok()
-        {
-            return Ok(());
-        }
+        html.push_str(&format!("<blockquote expandable>{lines}</blockquote>\n"));
     }
-    if ctx.account.rich_view() {
-        return ctx.account.reply_rich_html(ctx, html, plain).await;
+    html.push_str("</details>\n");
+    if !entry.is_heroku() {
+        html.push_str(&format!("<p>{core_notice}</p>\n"));
     }
-    let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-    ctx.account.tg.send_text(ctx.peer, ctx.account.sanitize_text(plain), reply_to, false).await?;
+
+    let hide_label = if entry.hidden {
+        t(lang, "help.ui_show")
+    } else {
+        t(lang, "help.ui_hide")
+    };
+    let toggle_label = if entry.disabled {
+        t(lang, "help.ui_enable")
+    } else {
+        t(lang, "help.ui_disable")
+    };
+    html.push_str(&rich_button_row(&[(
+        hk(lang, "heroku_config", "back_btn"),
+        format!("h:home:{scope}:{page}"),
+    )]));
+    html.push('\n');
+    if entry.is_heroku() {
+        html.push_str(&rich_button_row(&[
+            (t(lang, "help.ui_file"), format!("h:f:{scope}:{page}:{key}")),
+            (hide_label, format!("h:h:{scope}:{page}:{key}")),
+        ]));
+        html.push('\n');
+        html.push_str(&rich_button_row(&[
+            (toggle_label, format!("h:t:{scope}:{page}:{key}")),
+            (t(lang, "help.ui_unload"), format!("h:u:{scope}:{page}:{key}")),
+        ]));
+        html.push('\n');
+    } else {
+        html.push_str(&rich_button_row(&[(
+            hide_label,
+            format!("h:h:{scope}:{page}:{key}"),
+        )]));
+        html.push('\n');
+        html.push_str(&rich_button_row(&[(
+            toggle_label,
+            format!("h:t:{scope}:{page}:{key}"),
+        )]));
+        html.push('\n');
+    }
+    Some(account.sanitize_html(html))
+}
+
+/// Sends the interactive Rich Message help panel into the chat where `.help` was typed.
+pub async fn open_help_panel(
+    account: &AccountRuntime,
+    peer: PeerRef,
+    chat_id: i64,
+) -> anyhow::Result<()> {
+    let lang = account.lang();
+    let theme = account.theme();
+    let title = format!("{} {}", theme.icons.module, hk(lang, "help", "name"));
+    let html = render_home(account, chat_id, 0);
+    crate::inline_panel::send_article(account, peer, chat_id, &title, "SheoUB", html).await
+}
+
+/// Sends the Rich Message module card into the chat where `.help <module>` was typed.
+pub async fn open_module_panel(
+    account: &AccountRuntime,
+    peer: PeerRef,
+    chat_id: i64,
+    key: &str,
+) -> anyhow::Result<()> {
+    let entry = entry_by_key(account, key).ok_or_else(|| anyhow::anyhow!("unknown module"))?;
+    let html = render_module(account, key, chat_id, 0).ok_or_else(|| anyhow::anyhow!("cannot render module"))?;
+    let title = format!("{} {}", entry.icon, entry.name);
+    let description = truncate(&entry.description, 80);
+    crate::inline_panel::send_article(account, peer, chat_id, &title, &description, html).await
+}
+
+fn toggle_hidden(account: &AccountRuntime, hidden_key: &str) -> anyhow::Result<bool> {
+    let mut store = account
+        .store
+        .lock()
+        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+    let mut list: Vec<String> = store.get("help.hidden").unwrap_or_default();
+    let now_hidden = if list.iter().any(|item| item == hidden_key) {
+        list.retain(|item| item != hidden_key);
+        false
+    } else {
+        list.push(hidden_key.to_string());
+        true
+    };
+    store.set("help.hidden", &list)?;
+    store.save()?;
+    Ok(now_hidden)
+}
+
+fn toggle_module_disabled(account: &AccountRuntime, entry: &ModEntry) -> anyhow::Result<bool> {
+    let mut store = account
+        .store
+        .lock()
+        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+    if let Some(module) = &entry.heroku {
+        let mut list: Vec<String> = store.get("heroku_modules.disabled").unwrap_or_default();
+        let now_disabled = if list.iter().any(|item| item.eq_ignore_ascii_case(&module.stem)) {
+            list.retain(|item| !item.eq_ignore_ascii_case(&module.stem));
+            false
+        } else {
+            list.push(module.stem.clone());
+            true
+        };
+        store.set("heroku_modules.disabled", &list)?;
+        store.save()?;
+        Ok(now_disabled)
+    } else {
+        let name = entry.hidden_key.clone();
+        let mut list: Vec<String> = store.get("loader.disabled").unwrap_or_default();
+        let now_disabled = if list.iter().any(|item| item == &name) {
+            list.retain(|item| item != &name);
+            false
+        } else {
+            list.push(name);
+            true
+        };
+        store.set("loader.disabled", &list)?;
+        store.save()?;
+        Ok(now_disabled)
+    }
+}
+
+fn unload_heroku_module(account: &AccountRuntime, module: &HModule) -> anyhow::Result<()> {
+    let target_dir = heroku_mods::unloaded_dir(&account.paths.root);
+    std::fs::create_dir_all(&target_dir)?;
+    let file_name = module
+        .file
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("invalid module file name"))?
+        .to_os_string();
+    let target = target_dir.join(file_name);
+    let _ = std::fs::remove_file(&target);
+    std::fs::rename(&module.file, &target)?;
     Ok(())
 }
 
-#[derive(Clone)]
-struct ModuleEntry {
-    key: String,
-    name: String,
-    description: String,
-    core: bool,
-    commands: Vec<(String, String, Vec<String>)>,
-    banner: Option<String>,
-    developer: Option<String>,
-}
-
-fn builtin_entries(ctx: &CommandContext, force: bool) -> (Vec<ModuleEntry>, Vec<String>, bool) {
-    let lang = ctx.lang;
-    let owners = ctx.account.owners_list();
-    let sudo = ctx.account.sudo_list();
-    let account = &ctx.account;
-    let hidden = hidden_list(account);
-    let mut entries = Vec::new();
-    let mut empty = Vec::new();
-    let mut only_permitted_warned = false;
-
-    for module in account.registry.modules() {
-        if module.name() == "ping" {
-            // Ping is rendered as part of the Test module.
-            continue;
-        }
-        let name = module_display_name(module.name());
-        if !force && is_hidden(&hidden, &name, module.name()) {
-            continue;
-        }
-        let canonical = account.registry.commands_of(module.name());
-        let mut commands: Vec<(String, String, Vec<String>)> = Vec::new();
-        let mut any_declared = false;
-        for command in &canonical {
-            if command.module.name() == "ping" {
-                any_declared = true;
-                if force || command.def.permission == Permission::Everyone || owners.contains(&ctx.sender_id) || ctx.sender_id == account.id {
-                    commands.push((
-                        command.def.name.to_string(),
-                        command_doc(lang, "test", &command.def.name, command.def.description_key),
-                        all_aliases(account, command.def.name, &command.def),
-                    ));
-                }
-                continue;
-            }
-            any_declared = true;
-            if force || allowed_for(ctx, &command.def, &owners, &sudo) {
-                commands.push((
-                    command.def.name.to_string(),
-                    command_doc(lang, module.name(), command.def.name, command.def.description_key),
-                    all_aliases(account, command.def.name, &command.def),
-                ));
-            }
-        }
-        // Include ping command under Test even though the Rust module is separate.
-        if module.name() == "test" {
-            if let Some(ping) = account.registry.find("ping") {
-                if ping.module.name() == "ping" {
-                    any_declared = true;
-                    let permitted = force
-                        || ping.def.permission == Permission::Everyone
-                        || owners.contains(&ctx.sender_id)
-                        || ctx.sender_id == account.id;
-                    if permitted {
-                        commands.push((
-                            "ping".to_string(),
-                            command_doc(lang, "test", "ping", ping.def.description_key),
-                            all_aliases(account, "ping", &ping.def),
-                        ));
-                    }
-                }
-            }
-        }
-        if commands.is_empty() {
-            if any_declared {
-                if !force && !only_permitted_warned {
-                    only_permitted_warned = true;
-                }
-                if force {
-                    // Modules without commands are still shown in the empty section when forcing.
-                    let has_any = !canonical.is_empty();
-                    if !has_any {
-                        empty.push(name);
-                    }
-                } else if canonical.is_empty() {
-                    empty.push(name);
-                }
-                continue;
-            }
-            empty.push(name);
-            continue;
-        }
-        entries.push(ModuleEntry {
-            key: module.name().to_string(),
-            name,
-            description: module_doc(lang, module.as_ref()),
-            core: true,
-            commands,
-            banner: None,
-            developer: None,
-        });
-    }
-
-    // Loaded Heroku modules are the "external" modules in Heroku terms.
-    for module in heroku_mods::scan(account) {
-        if !force && is_hidden(&hidden, &module.name, &module.stem) {
-            continue;
-        }
-        let permitted = force
-            || ctx.sender_id == account.id
-            || owners.contains(&ctx.sender_id);
-        let mut commands = Vec::new();
-        for command in &module.commands {
-            if permitted {
-                let doc = if command.description.trim().is_empty() {
-                    hk(lang, "undoc")
-                } else {
-                    escape_html(command.description.trim())
-                };
-                let aliases = command
-                    .aliases
-                    .iter()
-                    .map(|alias| format!("<code>{}{}</code>", "", escape_html(alias)))
-                    .collect::<Vec<_>>();
-                let _ = aliases;
-                commands.push((
-                    command.name.clone(),
-                    doc,
-                    command.aliases.clone(),
-                ));
-            }
-        }
-        if commands.is_empty() && force {
-            empty.push(module.name.clone());
-            continue;
-        }
-        if commands.is_empty() && module.commands.is_empty() {
-            empty.push(module.name.clone());
-            continue;
-        }
-        entries.push(ModuleEntry {
-            key: module.stem.clone(),
-            name: module.name.clone(),
-            description: module.description.clone(),
-            core: false,
-            commands,
-            banner: module.banner.clone(),
-            developer: module.developer.clone(),
-        });
-    }
-
-    (entries, empty, only_permitted_warned)
-}
-
-fn render_help_list(ctx: &CommandContext, force: bool, only_core: bool, only_loaded: bool) -> String {
-    let lang = ctx.lang;
-    let account = &ctx.account;
-    let hidden = hidden_list(account);
-    let (entries, empty, warned) = builtin_entries(ctx, force);
-    let total = entries.len()
-        + if empty.is_empty() { 0 } else { empty.len() }
-        + if force { 0 } else { hidden.len() };
-    let hidden_count = if force { 0 } else { hidden.len() };
-    let mut reply = hk(lang, "all_header")
-        .replacen("{}", &total.to_string(), 1)
-        .replacen("{}", &hidden_count.to_string(), 1);
-    if warned {
-        reply = format!("{}\n{}", hk(lang, "only_permitted"), reply);
-    }
-    let core_emoji = config_string(account, "core_emoji", "<tg-emoji emoji-id=4974681956907221809>▪️</tg-emoji>");
-    let plain_emoji = config_string(account, "plain_emoji", "<tg-emoji emoji-id=4974508259839836856>▪️</tg-emoji>");
-    let empty_emoji = config_string(account, "empty_emoji", "<tg-emoji emoji-id=5100652175172830068>🟠</tg-emoji>");
-    let desc_icon = config_string(account, "desc_icon", "<tg-emoji emoji-id=5188377234380954537>🪐</tg-emoji>");
-
-    let build_line = |entry: &ModuleEntry| -> String {
-        let emoji = if entry.core { &core_emoji } else { &plain_emoji };
-        let cmds = entry
-            .commands
-            .iter()
-            .map(|(name, _, _)| name.clone())
-            .collect::<Vec<_>>()
-            .join(" | ");
-        if cmds.is_empty() {
-            format!("\n{} <code>{}</code>", emoji, escape_html(&entry.name))
-        } else {
-            format!("\n{} <code>{}</code>: ( {} )", emoji, escape_html(&entry.name), cmds)
-        }
-    };
-    let mut core_lines: Vec<String> = entries
-        .iter()
-        .filter(|entry| entry.core)
-        .map(&build_line)
-        .collect();
-    let mut plain_lines: Vec<String> = entries
-        .iter()
-        .filter(|entry| !entry.core)
-        .map(&build_line)
-        .collect();
-    core_lines.sort_by_key(|item| item.to_lowercase());
-    plain_lines.sort_by_key(|item| item.to_lowercase());
-    let mut empty_lines: Vec<String> = empty
-        .iter()
-        .map(|name| format!("\n{} <code>{}</code>", empty_emoji, escape_html(name)))
-        .collect();
-    empty_lines.sort_by_key(|item| item.to_lowercase());
-
-    let rich_mode = config_bool(account, "rich_mode", false);
-    let banner_url = config_string(account, "banner_url", "");
-    if rich_mode {
-        let mut html = String::new();
-        if !banner_url.is_empty() {
-            html.push_str(&format!("<figure><img src=\"{}\"/></figure>", escape_html(&banner_url)));
-        }
-        html.push_str(&format!("{} {}", desc_icon, reply));
-        let mut sections: Vec<(String, String)> = Vec::new();
-        if !only_loaded {
-            let content = core_lines
-                .iter()
-                .map(|line| format!("<p>{}</p>", escape_html(line.trim())))
-                .collect::<String>();
-            sections.push((hk(lang, "rich_core"), content));
-        }
-        if !only_core {
-            let mut content = plain_lines
-                .iter()
-                .map(|line| format!("<p>{}</p>", escape_html(line.trim())))
-                .collect::<String>();
-            if force {
-                for line in &empty_lines {
-                    content.push_str(&format!("<p>{}</p>", escape_html(line.trim())));
-                }
-            }
-            sections.push((hk(lang, "rich_modules"), content));
-        }
-        for (title, content) in sections {
-            if !content.is_empty() {
-                html.push_str(&format!(
-                    "<details><summary>{}</summary>{}</details>",
-                    escape_html(&title),
-                    content
-                ));
-            }
-        }
-        html
-    } else {
-        let core_text = core_lines.join("");
-        let plain_text = plain_lines.join("");
-        let empty_text = empty_lines.join("");
-        if only_core {
-            format!(
-                "{} {}\n<blockquote expandable>{}</blockquote><blockquote expandable>{}</blockquote>",
-                desc_icon, reply, core_text, empty_text
-            )
-        } else if only_loaded {
-            format!(
-                "{} {}\n<blockquote expandable>{}</blockquote><blockquote expandable>{}</blockquote>",
-                desc_icon, reply, plain_text, empty_text
-            )
-        } else {
-            format!(
-                "{} {}\n<blockquote expandable>{}</blockquote><blockquote expandable>{}</blockquote>",
-                desc_icon, reply, core_text, plain_text
-            )
-        }
-    }
-}
-
-fn levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur = vec![0usize; b.len() + 1];
-    for (i, ca) in a.iter().enumerate() {
-        cur[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    prev[b.len()]
-}
-
-fn similarity(a: &str, b: &str) -> f64 {
-    let a = a.to_lowercase();
-    let b = b.to_lowercase();
-    let max_len = a.chars().count().max(b.chars().count());
-    if max_len == 0 {
-        return 1.0;
-    }
-    let dist = levenshtein(&a, &b);
-    1.0 - (dist as f64 / max_len as f64)
-}
-
-fn render_module_help(ctx: &CommandContext, raw_args: &str) -> String {
-    let lang = ctx.lang;
-    let account = &ctx.account;
-    let owners = account.owners_list();
-    let sudo = account.sudo_list();
-    let prefix = account.prefix();
-    let hidden = hidden_list(account);
-    let args = raw_args.trim();
-    let (entries, _, _) = builtin_entries(ctx, true);
-    let lookup = |needle: &str| -> Option<&ModuleEntry> {
-        entries.iter().find(|entry| {
-            entry.name.eq_ignore_ascii_case(needle)
-                || entry.key.eq_ignore_ascii_case(needle)
-                || needle.eq_ignore_ascii_case(&module_display_name(&entry.key))
-        })
-    };
-    let mut exact = true;
-    let mut entry = lookup(args).cloned();
-    let mut command_match: Option<(String, String)> = None;
-    if entry.is_none() {
-        let clean = args.trim_start_matches(|c: char| prefix.contains(c));
-        if let Some(command) = account.registry.find(&clean.to_lowercase()) {
-            let module_key = command.module.name();
-            if let Some(found) = entries.iter().find(|item| {
-                if module_key == "ping" {
-                    item.key == "test"
-                } else {
-                    item.key == module_key
-                }
-            }) {
-                entry = Some(found.clone());
-                command_match = Some((command.def.name.to_string(), module_key.to_string()));
-            }
-        }
-    }
-    if entry.is_none() {
-        let mut best: Option<(String, f64)> = None;
-        for item in &entries {
-            let ratio = similarity(args, &item.name);
-            if best.as_ref().map(|(_, r)| ratio > *r).unwrap_or(true) {
-                best = Some((item.name.clone(), ratio));
-            }
-        }
-        let Some((best_name, ratio)) = best else {
-            return hk(lang, "not_found").replace("{}", &escape_html(args));
-        };
-        if ratio < 0.6 {
-            let mut text = hk(lang, "not_found").replace("{}", &escape_html(args));
-            if ratio >= 0.4 {
-                text.push_str(&hk(lang, "did_you_mean").replace("{}", &escape_html(&best_name)));
-            }
-            return text;
-        }
-        entry = entries.iter().find(|item| item.name == best_name).cloned();
-        exact = false;
-    }
-    let Some(entry) = entry else {
-        return hk(lang, "not_found").replace("{}", &escape_html(args));
-    };
-    let command_emoji = config_string(account, "command_emoji", "<tg-emoji emoji-id=5197195523794157505>▫️</tg-emoji>");
-    let mut reply = format!(
-        "<tg-emoji emoji-id=5134452506935427991>🪐</tg-emoji> <b>{}</b>:",
-        escape_html(&entry.name)
-    );
-    if !entry.description.trim().is_empty() {
-        reply.push_str(&format!(
-            "\n<i><tg-emoji emoji-id=5879813604068298387>ℹ️</tg-emoji> {}\n</i>",
-            escape_html(entry.description.trim())
-        ));
-    }
-    let mut lines: Vec<String> = Vec::new();
-    for (name, doc, aliases) in &entry.commands {
-        let alias_part = if aliases.is_empty() {
-            String::new()
-        } else {
-            format!(
-                " ({})",
-                aliases
-                    .iter()
-                    .map(|alias| format!(
-                        "<code>{}{}</code>",
-                        escape_html(&prefix),
-                        escape_html(alias)
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
-        lines.push(format!(
-            "{} <code>{}{}</code>{} {}",
-            command_emoji,
-            escape_html(&prefix),
-            escape_html(name),
-            alias_part,
-            doc
-        ));
-    }
-    let legend = if lines.is_empty() {
-        String::new()
-    } else {
-        hk(lang, "legend")
-    };
-    let shown_commands: Vec<String> = entry
-        .commands
-        .iter()
-        .filter(|(name, _, _)| {
-            let _ = command_match.as_ref().map(|(_, _)| name);
-            true
-        })
-        .map(|(name, _, _)| name.clone())
-        .collect();
-    let _ = (shown_commands, owners, sudo);
-    let developer = entry
-        .developer
-        .as_ref()
-        .map(|dev| hk(lang, "developer").replace("{}", &escape_html(dev.trim())));
-    let banner = if config_bool(account, "show_preview_in_help", true) {
-        entry.banner.clone()
-    } else {
-        None
-    };
-    let rich_mode = config_bool(account, "rich_mode", false);
-    if rich_mode {
-        let mut html = String::new();
-        if let Some(banner) = banner.as_ref().filter(|value| !value.trim().is_empty()) {
-            html.push_str(&format!("<figure><img src=\"{}\"/></figure>", escape_html(banner)));
-        }
-        html.push_str(&reply.replace('\n', "<br>"));
-        let mut commands_html = String::new();
-        for line in &lines {
-            commands_html.push_str(&format!("<p>{}</p>", line.replace('\n', "<br>")));
-        }
-        if !legend.is_empty() {
-            commands_html.push_str(&format!("<p>{}</p>", escape_html(&legend)));
-        }
-        if !commands_html.is_empty() {
-            html.push_str(&format!(
-                "<details><summary>{}</summary>{}</details>",
-                hk(lang, "rich_commands"),
-                commands_html
-            ));
-        }
-        if let Some(dev) = developer {
-            html.push_str(&format!("<p>{}</p>", dev));
-        }
-        if !exact {
-            html.push_str(&format!("<p>{}</p>", hk(lang, "not_exact")));
-        }
-        if entry.core {
-            html.push_str(&format!("<p>{}</p>", hk(lang, "core_notice")));
-        }
-        html
-    } else {
-        let mut html = format!(
-            "{}<blockquote expandable>{}{}{}</blockquote>",
-            reply,
-            lines.join("\n"),
-            if lines.is_empty() { String::new() } else { format!("\n{legend}") },
-            ""
-        );
-        if let Some(dev) = developer {
-            html.push_str(&format!("\n\n{dev}"));
-        }
-        if !exact {
-            html.push_str(&format!("\n\n{}", hk(lang, "not_exact")));
-        }
-        if entry.core {
-            html.push_str(&format!("\n{}", hk(lang, "core_notice")));
-        }
-        let _ = hidden;
-        html
-    }
-}
-
-impl HelpModule {
-    async fn help(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let tokens: Vec<&str> = ctx.args.split_whitespace().collect();
-        let mut force = false;
-        let mut only_core = false;
-        let mut only_loaded = false;
-        for token in &tokens {
-            match *token {
-                "-f" => force = true,
-                "-c" => only_core = true,
-                "-l" => only_loaded = true,
-                _ => {}
-            }
-        }
-        if only_core || only_loaded {
-            force = true;
-        }
-        let rest = tokens
-            .iter()
-            .filter(|token| !matches!(**token, "-f" | "-c" | "-l"))
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let html = if rest.is_empty() {
-            render_help_list(ctx, force, only_core, only_loaded)
-        } else {
-            render_module_help(ctx, &rest)
-        };
-        answer_html(ctx, &html, None).await
-    }
-
-    async fn helphide(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let lang = ctx.lang;
-        let modules = ctx.arg_list();
-        if modules.is_empty() {
-            let html = hk(lang, "no_mod").replace("{prefix}", &escape_html(&ctx.account.prefix()));
-            return answer_html(ctx, &html, None).await;
-        }
-        let (entries, _, _) = builtin_entries(ctx, true);
-        let mut current = hidden_list(&ctx.account);
-        let mut hidden_now = Vec::new();
-        let mut shown_now = Vec::new();
-        let mut not_found = Vec::new();
-        for raw in &modules {
-            let raw = raw.trim();
-            let found = entries.iter().find(|entry| {
-                entry.name.eq_ignore_ascii_case(raw)
-                    || entry.key.eq_ignore_ascii_case(raw)
-                    || module_display_name(&entry.key).eq_ignore_ascii_case(raw)
-            });
-            let Some(entry) = found else {
-                not_found.push(raw.to_string());
-                continue;
-            };
-            let name = entry.name.clone();
-            if is_hidden(&current, &name, &entry.key) {
-                current.retain(|item| {
-                    let clean = item.rsplit(':').next().unwrap_or(item.as_str());
-                    !clean.eq_ignore_ascii_case(&name) && !clean.eq_ignore_ascii_case(&entry.key)
-                });
-                shown_now.push(name);
-            } else {
-                current.push(name.clone());
-                hidden_now.push(name);
-            }
-        }
-        set_hidden(&ctx.account, &current)?;
-        let hidden_text = hidden_now
-            .iter()
-            .map(|name| format!("👁‍🗨 <i>{}</i>", escape_html(name)))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let shown_text = shown_now
-            .iter()
-            .map(|name| format!("👁 <i>{}</i>", escape_html(name)))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let mut html = hk(lang, "hidden_shown");
-        html = html.replacen("{}", &hidden_now.len().to_string(), 1);
-        html = html.replacen("{}", &shown_now.len().to_string(), 1);
-        html = html.replacen("{}", &hidden_text, 1);
-        html = html.replacen("{}", &shown_text, 1);
-        if !not_found.is_empty() {
-            let list = not_found
-                .iter()
-                .map(|name| format!("<code>{}</code>", escape_html(name)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            html.push_str(&hk(lang, "mods_not_found").replace("{}", &list));
-        }
-        answer_html(ctx, &html, None).await
-    }
-
-    async fn support(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let html = hk(ctx.lang, "offchats");
-        answer_html(ctx, &html, None).await
-    }
-}
-
-/// Decodes Rich Message button callback data values.
-pub fn decode_rich_callback(raw: &str) -> String {
-    if raw.starts_with("h:") || raw.starts_with("c:") || raw.starts_with("g:") || raw.starts_with("a:") {
+/// Rich Message `<tg-button data="…">` values travel as URL-safe base64; decode them back.
+fn decode_rich_callback(raw: &str) -> String {
+    if raw.starts_with("h:") {
         return raw.to_string();
     }
     use base64::Engine;
@@ -819,12 +532,7 @@ pub fn decode_rich_callback(raw: &str) -> String {
     ] {
         if let Ok(bytes) = engine.decode(raw) {
             if let Ok(text) = String::from_utf8(bytes) {
-                if text.starts_with("h:")
-                    || text.starts_with("c:")
-                    || text.starts_with("g:")
-                    || text.starts_with("a:")
-                    || text.starts_with('/')
-                {
+                if text.starts_with("h:") || text.starts_with("c:") || text.starts_with("g:") || text.starts_with("a:") || text.starts_with('/') {
                     return text;
                 }
             }
@@ -853,8 +561,9 @@ pub async fn handle_inline_query(
         let _ = api.answer_inline_query(query_id, json!([]), 0).await;
         return Ok(());
     };
-    let result = crate::botapi::rich_article_result(text, &unit.title, &unit.description, &unit.html);
+    let result = rich_article_result(text, &unit.title, &unit.description, &unit.html);
     api.answer_inline_query(query_id, json!([result]), 0).await?;
+    tracing::debug!("inline query answered: token={text} title={:?}", unit.title);
     Ok(())
 }
 
@@ -877,7 +586,7 @@ pub(crate) async fn edit_panel(
     Ok(())
 }
 
-/// Handles a Bot API `callback_query` produced by interactive panels.
+/// Handles a Bot API `callback_query` produced by the interactive help panel.
 pub async fn handle_callback(
     account: &Arc<AccountRuntime>,
     api: &Arc<BotApi>,
@@ -898,13 +607,16 @@ pub async fn handle_callback(
         .and_then(Value::as_i64);
     let lang = account.lang();
     if from_id != account.id {
-        api.answer_callback(&cb_id, &t(lang, "help.toast_owner_only"), true).await;
+        api.answer_callback(&cb_id, &t(lang, "help.toast_owner_only"), true)
+            .await;
         return Ok(());
     }
     if inline_message_id.is_none() && (chat_id.is_none() || message_id.is_none()) {
         api.answer_callback(&cb_id, "", false).await;
         return Ok(());
     }
+
+    // Confirmation / prompt callbacks (`c:<token>:<action>`).
     if data.starts_with("c:") {
         crate::builtin::security::handle_callback(
             account,
@@ -918,6 +630,8 @@ pub async fn handle_callback(
         .await?;
         return Ok(());
     }
+
+    // AI module guard prompts (`a:...`).
     if data.starts_with("a:") {
         crate::builtin::ai::handle_callback(
             account,
@@ -931,6 +645,8 @@ pub async fn handle_callback(
         .await?;
         return Ok(());
     }
+
+    // Configurator / settings menus (`g:...`).
     if data.starts_with("g:") {
         crate::builtin::cfg::handle_callback(
             account,
@@ -944,6 +660,569 @@ pub async fn handle_callback(
         .await?;
         return Ok(());
     }
-    api.answer_callback(&cb_id, "", false).await;
+
+    if data == "h:home" || data.starts_with("h:home:") {
+        let rest = data.strip_prefix("h:home:").unwrap_or("");
+        let mut fields = rest.splitn(2, ':');
+        let scope = fields
+            .next()
+            .and_then(|value| value.parse::<i64>().ok())
+            .or(chat_id)
+            .unwrap_or(account.id);
+        let page = fields
+            .next()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let html = render_home(account, scope, page);
+        edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+
+    // Format: `h:<kind>:<scope>:<page>:<key>`; legacy buttons are still understood.
+    let parts: Vec<&str> = data.splitn(5, ':').collect();
+    if parts.len() < 3 || parts[0] != "h" {
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+    let action = parts[1];
+    let (scope, page, key) = if parts.len() >= 5 {
+        match (parts[2].parse::<i64>(), parts[3].parse::<usize>()) {
+            (Ok(scope), Ok(page)) => (scope, page, parts[4].to_string()),
+            _ => (
+                chat_id.unwrap_or(account.id),
+                0,
+                format!("{}:{}", parts[2], parts[3]),
+            ),
+        }
+    } else if parts.len() == 4 {
+        match parts[2].parse::<i64>() {
+            Ok(scope) => (scope, 0, parts[3].to_string()),
+            Err(_) => (
+                chat_id.unwrap_or(account.id),
+                0,
+                format!("{}:{}", parts[2], parts[3]),
+            ),
+        }
+    } else {
+        (chat_id.unwrap_or(account.id), 0, String::new())
+    };
+
+    match action {
+        "m" => {
+            let html = render_module(account, &key, scope, page)
+                .unwrap_or_else(|| render_home(account, scope, page));
+            edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
+            api.answer_callback(&cb_id, "", false).await;
+        }
+        "h" => {
+            let Some(entry) = entry_by_key(account, &key) else {
+                api.answer_callback(&cb_id, "", false).await;
+                return Ok(());
+            };
+            let hidden = toggle_hidden(account, &entry.hidden_key)?;
+            let toast = t(
+                lang,
+                if hidden { "help.toast_hidden" } else { "help.toast_shown" },
+            );
+            if let Some(html) = render_module(account, &key, scope, page) {
+                edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
+            }
+            api.answer_callback(&cb_id, &toast, false).await;
+        }
+        "t" => {
+            let Some(entry) = entry_by_key(account, &key) else {
+                api.answer_callback(&cb_id, "", false).await;
+                return Ok(());
+            };
+            let disabled = toggle_module_disabled(account, &entry)?;
+            let toast = t(
+                lang,
+                if disabled { "help.toast_disabled" } else { "help.toast_enabled" },
+            );
+            if let Some(html) = render_module(account, &key, scope, page) {
+                edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await?;
+            }
+            api.answer_callback(&cb_id, &toast, false).await;
+        }
+        "f" => {
+            let Some(entry) = entry_by_key(account, &key) else {
+                api.answer_callback(&cb_id, "", false).await;
+                return Ok(());
+            };
+            if let Some(module) = &entry.heroku {
+                let file_name = module
+                    .file
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("module.py")
+                    .to_string();
+                let caption = account.sanitize_text(
+                    tf(lang, "help.ui_file_caption", &[("name", &esc(&module.name))]),
+                );
+                let result =
+                    send_module_file(account, api, scope, &module.file, &file_name, &caption).await;
+                match result {
+                    Ok(()) => {
+                        api.answer_callback(&cb_id, &t(lang, "help.toast_file_sent"), false)
+                            .await;
+                    }
+                    Err(err) => {
+                        let toast = tf(
+                            lang,
+                            "help.toast_file_failed",
+                            &[("error", &err.to_string())],
+                        );
+                        api.answer_callback(&cb_id, &toast, true).await;
+                    }
+                }
+            } else {
+                api.answer_callback(&cb_id, &t(lang, "help.toast_native_file"), true)
+                    .await;
+            }
+        }
+        "u" => {
+            let Some(entry) = entry_by_key(account, &key) else {
+                api.answer_callback(&cb_id, "", false).await;
+                return Ok(());
+            };
+            if let Some(module) = &entry.heroku {
+                match unload_heroku_module(account, module) {
+                    Ok(()) => {
+                        let html = render_home(account, scope, page);
+                        edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html)
+                            .await?;
+                        api.answer_callback(&cb_id, &t(lang, "help.toast_unloaded"), false)
+                            .await;
+                    }
+                    Err(err) => {
+                        let toast = tf(
+                            lang,
+                            "help.toast_unload_failed",
+                            &[("error", &err.to_string())],
+                        );
+                        api.answer_callback(&cb_id, &toast, true).await;
+                    }
+                }
+            } else {
+                api.answer_callback(&cb_id, &t(lang, "help.toast_native_unload"), true)
+                    .await;
+            }
+        }
+        _ => api.answer_callback(&cb_id, "", false).await,
+    }
     Ok(())
+}
+
+/// Sends a Heroku module file into the chat where the panel lives.
+async fn send_module_file(
+    account: &AccountRuntime,
+    api: &BotApi,
+    scope: i64,
+    path: &std::path::Path,
+    file_name: &str,
+    caption: &str,
+) -> anyhow::Result<()> {
+    let mut peer = account.panel_peer(scope);
+    if peer.is_none() && scope == account.id {
+        peer = account.tg.self_peer().await.ok();
+    }
+    if let Some(peer) = peer {
+        let plain_caption = caption.replace("<b>", "").replace("</b>", "");
+        account
+            .tg
+            .send_document(peer, path, Some(plain_caption), None)
+            .await?;
+        return Ok(());
+    }
+    let bytes = std::fs::read(path)?;
+    api.send_document(scope, file_name, bytes, caption).await
+}
+
+fn commands_block_html(items: &[(String, String)]) -> String {
+    let mut html = String::from("<ul>");
+    for (command, description) in items {
+        if description.is_empty() {
+            html.push_str(&format!("<li><code>{}</code></li>", esc(command)));
+        } else {
+            html.push_str(&format!(
+                "<li><code>{}</code> — {}</li>",
+                esc(command),
+                esc(description)
+            ));
+        }
+    }
+    html.push_str("</ul>");
+    html
+}
+
+impl HelpModule {
+    async fn support(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let lang = ctx.lang;
+        let theme = ctx.account.theme();
+        let page = Page::new()
+            .h2(format!("{} {}", theme.icons.info, t(lang, "help.support_title")))
+            .p(t(lang, "help.support_text"))
+            .buttons(vec![vec![
+                Button::url("GitHub", "https://github.com/annreya/SheoUB"),
+                Button::url(t(lang, "help.support_issues"), "https://github.com/annreya/SheoUB/issues"),
+            ]]);
+        ctx.reply_page(page).await
+    }
+
+    async fn helphide(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let lang = ctx.lang;
+        let theme = ctx.account.theme();
+        let prefix = ctx.account.prefix();
+        let args = ctx.arg_list();
+        if args.is_empty() {
+            let page = Page::new()
+                .h2(format!("{} {}", theme.icons.warn, t(lang, "help.hidden_title")))
+                .p(tf(lang, "help.helphide_usage", &[("prefix", &prefix)]));
+            return ctx.reply_page(page).await;
+        }
+
+        let heroku = heroku_mods::scan(&ctx.account);
+        let mut hidden_list: Vec<String> = Vec::new();
+        let mut shown_list: Vec<String> = Vec::new();
+        let mut not_found: Vec<String> = Vec::new();
+        {
+            let mut store = ctx
+                .account
+                .store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+            let mut hidden: Vec<String> = store.get("help.hidden").unwrap_or_default();
+            for arg in args {
+                let name = arg.to_lowercase();
+                let hidden_key = if let Some(module) = ctx.registry.module_by_name(&name) {
+                    Some(module.name().to_string())
+                } else {
+                    heroku
+                        .iter()
+                        .find(|module| {
+                            module.name.eq_ignore_ascii_case(&name) || module.stem.eq_ignore_ascii_case(&name)
+                        })
+                        .map(|module| format!("py:{}", module.stem.to_lowercase()))
+                };
+                match hidden_key {
+                    Some(hidden_key) => {
+                        if hidden.iter().any(|item| item == &hidden_key) {
+                            hidden.retain(|item| item != &hidden_key);
+                            shown_list.push(hidden_key);
+                        } else {
+                            hidden.push(hidden_key.clone());
+                            hidden_list.push(hidden_key);
+                        }
+                    }
+                    None => not_found.push(arg.to_string()),
+                }
+            }
+            store.set("help.hidden", &hidden)?;
+            store.save()?;
+        }
+
+        let mut lines = Vec::new();
+        if !hidden_list.is_empty() {
+            lines.push(tf(lang, "help.hidden_now", &[("list", &hidden_list.join(", "))]));
+        }
+        if !shown_list.is_empty() {
+            lines.push(tf(lang, "help.shown_now", &[("list", &shown_list.join(", "))]));
+        }
+        if !not_found.is_empty() {
+            lines.push(tf(lang, "help.unknown_modules", &[("list", &not_found.join(", "))]));
+        }
+        let page = Page::new()
+            .h2(format!("{} {}", theme.icons.ok, t(lang, "help.hidden_title")))
+            .list(lines);
+        ctx.reply_page(page).await
+    }
+
+    async fn help(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let lang = ctx.lang;
+        let theme = ctx.account.theme();
+        let prefix = ctx.account.prefix();
+        let main_prefix = prefix.chars().next().unwrap_or('.');
+
+        let tokens: Vec<&str> = ctx.args.split_whitespace().collect();
+        let force = tokens
+            .iter()
+            .any(|token| matches!(*token, "-f" | "-c" | "-l"));
+        let mut query = tokens
+            .iter()
+            .filter(|token| !matches!(**token, "-f" | "-c" | "-l"))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        query = query
+            .trim_start_matches(|c: char| c == '.' || c == '/')
+            .to_string();
+        let lower_prefix = prefix.to_lowercase();
+        if !lower_prefix.is_empty() {
+            if let Some(rest) = query.strip_prefix(&lower_prefix) {
+                query = rest.trim_start().to_string();
+            }
+        }
+
+        if query.is_empty() {
+            // Rich article with rich buttons is posted into this very chat via the inline bot.
+            if ctx.account.rich_view()
+                && ctx.account.bot_api().is_some()
+                && open_help_panel(&ctx.account, ctx.peer, ctx.chat_id)
+                    .await
+                    .is_ok()
+            {
+                return Ok(());
+            }
+        }
+
+        if !query.is_empty() && ctx.account.rich_view() && ctx.account.bot_api().is_some() {
+            let module_key = if let Some(module) = ctx.registry.module_by_name(&query) {
+                Some(format!("n:{}", module.name()))
+            } else {
+                heroku_mods::scan(&ctx.account)
+                    .into_iter()
+                    .find(|module| {
+                        module.name.eq_ignore_ascii_case(&query)
+                            || module.stem.eq_ignore_ascii_case(&query)
+                            || module.class_name.eq_ignore_ascii_case(&query)
+                    })
+                    .map(|module| format!("py:{}", module.stem))
+            };
+            if let Some(key) = module_key {
+                if open_module_panel(&ctx.account, ctx.peer, ctx.chat_id, &key)
+                    .await
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+        }
+
+        if !query.is_empty() {
+            // `help <module>` shows everything the module can do.
+            if let Some(module) = ctx.registry.module_by_name(&query) {
+                let commands: Vec<(String, String)> = ctx
+                    .registry
+                    .commands_of(module.name())
+                    .into_iter()
+                    .map(|command| {
+                        let usage = command
+                            .def
+                            .usage
+                            .map(|u| format!(" {u}"))
+                            .unwrap_or_default();
+                        (
+                            format!("{main_prefix}{}{usage}", command.def.name),
+                            t(lang, command.def.description_key),
+                        )
+                    })
+                    .collect();
+                let mut page = Page::new()
+                    .h2(format!(
+                        "{} {} — {}",
+                        theme.icons.module,
+                        module.name(),
+                        t(lang, module.description_key())
+                    ))
+                    .p(t(lang, module.description_key()));
+                if commands.is_empty() {
+                    page = page.p(t(lang, "help.no_commands"));
+                } else {
+                    page = page
+                        .p(t(lang, "help.module_commands"))
+                        .html(commands_block_html(&commands));
+                }
+                return ctx.reply_page(page).await;
+            }
+
+            // Heroku (Python) module card.
+            if let Some(module) = heroku_mods::scan(&ctx.account).into_iter().find(|module| {
+                module.name.eq_ignore_ascii_case(&query)
+                    || module.stem.eq_ignore_ascii_case(&query)
+                    || module.class_name.eq_ignore_ascii_case(&query)
+            }) {
+                let commands: Vec<(String, String)> = module
+                    .commands
+                    .iter()
+                    .map(|command| {
+                        let mut label = format!("{main_prefix}{}", command.name);
+                        if !command.aliases.is_empty() {
+                            let aliases = command
+                                .aliases
+                                .iter()
+                                .map(|alias| format!("{main_prefix}{alias}"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            label.push_str(&format!(" ({aliases})"));
+                        }
+                        (label, command.description.clone())
+                    })
+                    .collect();
+                let version = module
+                    .version
+                    .as_ref()
+                    .map(|version| format!(" (v{version})"))
+                    .unwrap_or_default();
+                let mut page = Page::new()
+                    .h2(format!("🐍 {}{version}", module.name))
+                    .p(if module.description.is_empty() {
+                        t(lang, "help.ui_no_description")
+                    } else {
+                        module.description.clone()
+                    });
+                if let Some(developer) = module.developer.as_ref() {
+                    let line = fill(&hk(lang, "help", "developer"), &[developer.trim()]);
+                    page = page.p(sheo_core::util::html_to_plain(&line));
+                }
+                if let Some(banner) = module.banner.as_ref() {
+                    page = page.p(banner.clone());
+                }
+                if commands.is_empty() {
+                    page = page.p(t(lang, "help.no_commands"));
+                } else {
+                    page = page
+                        .p(t(lang, "help.module_commands"))
+                        .html(commands_block_html(&commands));
+                }
+                return ctx.reply_page(page).await;
+            }
+
+            let Some(command) = ctx.registry.find(&query) else {
+                let page = Page::new()
+                    .h2(format!("{} {}", theme.icons.warn, t(lang, "help.not_found_title")))
+                    .p(tf(lang, "help.not_found", &[("name", &query)]));
+                return ctx.reply_page(page).await;
+            };
+
+            let rows = vec![
+                vec![t(lang, "help.module"), command.module.name().to_string()],
+                vec![
+                    t(lang, "help.permission"),
+                    t(lang, &format!("perm.{}", command.def.permission.label())),
+                ],
+            ];
+            let mut details_html = format!(
+                "<p><code>{main_prefix}{}{}</code></p>",
+                esc(command.def.name),
+                command
+                    .def
+                    .usage
+                    .map(|usage| format!(" {}", esc(usage)))
+                    .unwrap_or_default()
+            );
+            if !command.def.aliases.is_empty() {
+                let aliases = command
+                    .def
+                    .aliases
+                    .iter()
+                    .map(|alias| format!("<code>{main_prefix}{}</code>", esc(alias)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                details_html.push_str(&format!(
+                    "<p>{}: {aliases}</p>",
+                    esc(&t(lang, "help.aliases"))
+                ));
+            }
+
+            let mut page = Page::new()
+                .h2(format!("{} {}", theme.icons.command, t(lang, command.def.description_key)))
+                .p(t(lang, command.def.description_key))
+                .table(vec![t(lang, "help.field"), t(lang, "help.value")], rows)
+                .html(details_html);
+
+            let module_commands = ctx.registry.commands_of(command.module.name());
+            if module_commands.len() > 1 {
+                let items: Vec<(String, String)> = module_commands
+                    .into_iter()
+                    .filter(|other| other.def.name != command.def.name)
+                    .map(|other| {
+                        (
+                            format!("{main_prefix}{}", other.def.name),
+                            t(lang, other.def.description_key),
+                        )
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    page = page.details(
+                        format!("{} {}", theme.icons.module, command.module.name()),
+                        false,
+                        vec![Block::Html(commands_block_html(&items))],
+                    );
+                }
+            }
+            return ctx.reply_page(page).await;
+        }
+
+        let hidden = ctx.account.hidden_modules();
+        let mut page = Page::new()
+            .h1(format!("{} SheoUB — {}", theme.brand, t(lang, "help.title")))
+            .p(tf(lang, "help.intro", &[("prefix", &prefix)]));
+
+        for module in ctx.registry.modules() {
+            if !force && hidden.iter().any(|name| name == module.name()) {
+                continue;
+            }
+            let commands: Vec<(String, String)> = ctx
+                .registry
+                .commands_of(module.name())
+                .into_iter()
+                .map(|command| {
+                    let usage = command
+                        .def
+                        .usage
+                        .map(|u| format!(" {u}"))
+                        .unwrap_or_default();
+                    (
+                        format!("{main_prefix}{}{usage}", command.def.name),
+                        t(lang, command.def.description_key),
+                    )
+                })
+                .collect();
+            if commands.is_empty() {
+                continue;
+            }
+            page = page.details(
+                format!(
+                    "{} {} — {}",
+                    theme.icons.module,
+                    module.name(),
+                    t(lang, module.description_key())
+                ),
+                false,
+                vec![Block::Html(commands_block_html(&commands))],
+            );
+        }
+
+        for module in heroku_mods::scan(&ctx.account) {
+            let hidden_key = format!("py:{}", module.stem.to_lowercase());
+            if !force && hidden.iter().any(|item| item == &hidden_key) {
+                continue;
+            }
+            let commands: Vec<(String, String)> = module
+                .commands
+                .iter()
+                .map(|command| (format!("{main_prefix}{}", command.name), command.description.clone()))
+                .collect();
+            if commands.is_empty() {
+                continue;
+            }
+            page = page.details(
+                format!(
+                    "🐍 {} — Heroku-модуль{}",
+                    module.name,
+                    if module.disabled { " ⛔" } else { "" }
+                ),
+                false,
+                vec![Block::Html(commands_block_html(&commands))],
+            );
+        }
+
+        page = page
+            .divider()
+            .footer(tf(lang, "help.footer", &[("prefix", &prefix)]));
+
+        ctx.reply_page(page).await
+    }
 }

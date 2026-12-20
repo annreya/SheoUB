@@ -70,17 +70,7 @@ impl Module for AiModule {
 }
 
 async fn answer_html(ctx: &CommandContext, html: String) -> anyhow::Result<()> {
-    let html = ctx.account.sanitize_html(html);
-    let fallback = ctx.account.sanitize_text(html_to_plain(&html));
-    if ctx.outgoing && ctx.message_id > 0 {
-        if ctx.account.tg.edit_html(ctx.peer, ctx.message_id, html.clone()).await.is_ok() {
-            return Ok(());
-        }
-    }
-    let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-    ctx.account.tg.send_html(ctx.peer, html, reply_to, false).await?;
-    let _ = fallback;
-    Ok(())
+    ctx.account.answer_html(ctx, html, true).await
 }
 
 struct AiSettings {

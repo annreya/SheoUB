@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+﻿use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -647,6 +647,13 @@ impl AccountRuntime {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
+        if self.rich_view() {
+            let html = format!(
+                "<p>{}</p>",
+                sheo_core::util::escape_html(&text).replace('\n', "<br>")
+            );
+            return self.reply_rich_html(ctx, html, text).await;
+        }
         let text = self.sanitize_text(text);
         let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
         self.tg.send_text(ctx.peer, text, reply_to, false).await?;
@@ -685,12 +692,12 @@ impl AccountRuntime {
         &self,
         ctx: &CommandContext,
         html: String,
-        rich_envelope: bool,
+        _rich_envelope: bool,
     ) -> anyhow::Result<()> {
         let html = self.sanitize_html(html);
         let fallback = self.sanitize_text(html_to_plain(&html));
-        if ctx.outgoing && ctx.message_id > 0 {
-            if rich_envelope && self.rich_view() {
+        if self.rich_view() {
+            if ctx.outgoing && ctx.message_id > 0 {
                 if self
                     .tg
                     .edit_rich(ctx.peer, ctx.message_id, html.clone(), Some(fallback.clone()))
@@ -700,23 +707,25 @@ impl AccountRuntime {
                     return Ok(());
                 }
             }
-            if self.tg.edit_html(ctx.peer, ctx.message_id, html.clone()).await.is_ok() {
-                return Ok(());
+            if self.bot_api().is_some() {
+                let (title, description) = html_title_description(&html, &fallback);
+                if crate::inline_panel::send_article(
+                    self,
+                    ctx.peer,
+                    ctx.chat_id,
+                    &title,
+                    &description,
+                    html.clone(),
+                )
+                .await
+                .is_ok()
+                {
+                    return Ok(());
+                }
             }
         }
-        if rich_envelope && self.rich_view() && self.bot_api().is_some() {
-            let (title, description) = html_title_description(&html, &fallback);
-            if crate::inline_panel::send_article(
-                self,
-                ctx.peer,
-                ctx.chat_id,
-                &title,
-                &description,
-                html.clone(),
-            )
-            .await
-            .is_ok()
-            {
+        if ctx.outgoing && ctx.message_id > 0 {
+            if self.tg.edit_html(ctx.peer, ctx.message_id, html.clone()).await.is_ok() {
                 return Ok(());
             }
         }
@@ -724,7 +733,6 @@ impl AccountRuntime {
         self.tg.send_html(ctx.peer, html, reply_to, false).await?;
         Ok(())
     }
-
     /// Edits an existing message into a new page.
     pub async fn edit_page(&self, peer: PeerRef, message_id: i32, page: &Page) -> anyhow::Result<()> {
         let fallback = self.sanitize_text(truncate(&page.render_text(), 4000));
