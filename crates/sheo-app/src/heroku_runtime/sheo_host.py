@@ -424,6 +424,9 @@ def find_handler(instance, invoked):
             continue
         if not callable(attribute):
             continue
+        implicit_names = []
+        if name.lower().endswith("cmd") and len(name) > 3:
+            implicit_names.append(name[:-3].lower())
         info = None
         try:
             info = getattr(attribute, "__sheo_command__", None)
@@ -437,9 +440,11 @@ def find_handler(instance, invoked):
                     "aliases": getattr(func, "aliases", None) or ([getattr(func, "alias")] if getattr(func, "alias", None) else []),
                 }
         if not isinstance(info, dict):
+            if implicit_names and invoked in implicit_names:
+                return attribute
             continue
         raw_name = str(info.get("name") or "")
-        names = {raw_name.lower()} | {str(alias).lower() for alias in info.get("aliases") or []}
+        names = {raw_name.lower()} | {str(alias).lower() for alias in info.get("aliases") or []} | set(implicit_names)
         if raw_name.lower().endswith("cmd") and len(raw_name) > 3:
             names.add(raw_name[:-3].lower())
         if name.lower().endswith("cmd") and len(name) > 3:

@@ -270,8 +270,8 @@ async fn review_code(account: &Arc<crate::runtime::AccountRuntime>, source: &str
     let system = "Ты — эксперт по безопасности Telegram-юзерботов (SheoUB-совместимые Python-модули). \
 Проанализируй код модуля на вредоносное поведение: кража сессий/токенов/паролей/файлов пользователя, отправка данных на сторонние серверы, \
 обфусцированный код и exec/eval, скачивание и запуск внешнего кода, массовая рассылка/спам, самораспространение, удаление или шифрование файлов, \
-майнинг, скрытая слежка, обход разрешений. Также найди явные ошибки кода (синтаксис, несуществующие импорты, ошибки времени выполнения). \
-Ответь СТРОГО одним JSON без markdown: {\"malicious\": true или false, \"reason\": \"краткая причина на русском\", \"errors\": \"краткое описание ошибок или пустая строка\"}.";
+майнинг, скрытая слежка, обход разрешений. Не проверяй синтаксис и не сообщай об ошибках кода — это делает компилятор. \
+Ответь СТРОГО одним JSON без markdown: {\"malicious\": true или false, \"reason\": \"краткая причина на русском\", \"errors\": \"\"}.";
     let user = format!("Файл: {file_name}\n\n```python\n{truncated}\n```");
     let response = request_chat(account, system, &user, 700).await?;
     let (malicious, reason, errors) = parse_review(&response);
@@ -450,10 +450,9 @@ pub async fn review_module_direct(
                 send_load_confirm_direct(ctx, source, file_name, &review.reason).await?;
                 return Ok(true);
             }
-            if !review.errors.trim().is_empty() && fix_enabled(&ctx.account) {
-                send_fix_prompt_direct(ctx, source, file_name, &review.errors, 0).await?;
-                return Ok(true);
-            }
+            // Compiler/import errors are handled by real checks; AI must not block loading
+            // working modules because of hallucinated syntax problems.
+            let _ = review.errors;
             Ok(false)
         }
         Err(err) => {

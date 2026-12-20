@@ -203,3 +203,25 @@ def __getattr__(name):
         return decorator
 
     return noop
+
+
+class _Validator:
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+
+    def __call__(self, value):
+        return value
+
+
+class _Validators:
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        cls = type(name, (_Validator,), {})
+        setattr(self, name, cls)
+        return cls
+
+
+validators = _Validators()
+

@@ -316,6 +316,49 @@ pub fn parse_module(source: &str, path: &Path) -> Option<HModule> {
         index += 1;
     }
 
+    // Also register Heroku-style command methods without an explicit decorator:
+    // methods named `*cmd` are commands in Heroku.
+    let mut extra_index = 0usize;
+    while extra_index < lines.len() {
+        let trimmed = lines[extra_index].trim_start();
+        let after = if let Some(rest) = trimmed.strip_prefix("async def ") {
+            Some(rest)
+        } else if let Some(rest) = trimmed.strip_prefix("def ") {
+            Some(rest)
+        } else {
+            None
+        };
+        if let Some(after) = after {
+            let fn_name: String = after
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if let Some(base) = fn_name.strip_suffix("cmd") {
+                if !base.is_empty() && !commands.iter().any(|existing| existing.name == base) {
+                    let mut doc = String::new();
+                    let mut look = extra_index + 1;
+                    while look < lines.len() {
+                        let t = lines[look].trim_start();
+                        if t.is_empty() || t.starts_with('#') {
+                            look += 1;
+                            continue;
+                        }
+                        if t.starts_with("\"\"\"") {
+                            doc = extract_triple(&lines, look).0;
+                        }
+                        break;
+                    }
+                    commands.push(HCommand {
+                        name: base.to_string(),
+                        aliases: Vec::new(),
+                        description: doc.trim().to_string(),
+                    });
+                }
+            }
+        }
+        extra_index += 1;
+    }
+
     Some(HModule {
         name,
         stem,
