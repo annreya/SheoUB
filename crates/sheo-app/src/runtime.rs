@@ -244,20 +244,12 @@ impl AccountRuntime {
 
     /// Removes emoji from plain text when the account has no Premium.
     pub fn sanitize_text(&self, text: String) -> String {
-        if self.user.premium {
-            text
-        } else {
-            sheo_core::util::strip_emojis(&text)
-        }
+        sheo_core::util::strip_emojis(&text)
     }
 
-    /// Removes emoji and custom emoji tags from HTML when the account has no Premium.
+    /// Removes emoji and custom emoji tags from HTML output.
     pub fn sanitize_html(&self, html: String) -> String {
-        if self.user.premium {
-            html
-        } else {
-            sheo_core::util::strip_emojis_html(&html)
-        }
+        sheo_core::util::strip_emojis_html(&html)
     }
 
     /// Stores the inline-bot API client once the bot has been started.

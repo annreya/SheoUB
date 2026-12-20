@@ -262,7 +262,7 @@ impl SettingsModule {
             (false, true) => "entity_prefixes_set",
         };
         let template = hk_prefix(lang, template_key);
-        let html = fill_placeholders(&template, &["👍"]);
+        let html = fill_placeholders(&template, &[""]);
         let html = apply_template(
             &html,
             &[
@@ -458,7 +458,7 @@ impl SettingsModule {
             .lock()
             .ok()
             .and_then(|store| store.get::<String>("settings.alias_emoji"))
-            .unwrap_or_else(|| "<tg-emoji emoji-id=4974259868996207180>▪️</tg-emoji>".to_string());
+            .unwrap_or_else(|| "".to_string());
         let lines = map
             .iter()
             .map(|(alias, target)| {

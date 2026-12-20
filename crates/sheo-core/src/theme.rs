@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct ThemeConfig {
     pub icons: Icons,
-    /// Prefix placed before module names in headings, e.g. `✦`.
+    /// Prefix placed before module names in headings, e.g. ``.
     pub brand: String,
     /// Symbol used for nested list items.
     pub sub_bullet: String,
@@ -15,8 +15,8 @@ impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             icons: Icons::default(),
-            brand: "✦".to_string(),
-            sub_bullet: "◦".to_string(),
+            brand: "".to_string(),
+            sub_bullet: "".to_string(),
         }
     }
 }
@@ -40,17 +40,17 @@ pub struct Icons {
 impl Default for Icons {
     fn default() -> Self {
         Self {
-            ok: "✅".to_string(),
-            err: "❌".to_string(),
-            info: "ℹ️".to_string(),
-            warn: "⚠️".to_string(),
+            ok: "".to_string(),
+            err: "".to_string(),
+            info: "".to_string(),
+            warn: "".to_string(),
             bullet: "•".to_string(),
-            arrow: "→".to_string(),
-            command: "⌘".to_string(),
-            module: "🧩".to_string(),
-            star: "⭐".to_string(),
-            clock: "🕒".to_string(),
-            user: "👤".to_string(),
+            arrow: "".to_string(),
+            command: "".to_string(),
+            module: "".to_string(),
+            star: "".to_string(),
+            clock: "".to_string(),
+            user: "".to_string(),
         }
     }
 }

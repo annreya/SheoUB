@@ -77,12 +77,12 @@ fn account_lang(ctx: &CommandContext) -> Lang {
 
 pub fn flag(code: &str) -> String {
     match code {
-        "ru" => "🇷🇺".to_string(),
-        "en" => "🇬🇧".to_string(),
-        "uk" | "ua" => "🇺🇦".to_string(),
-        "de" => "🇩🇪".to_string(),
-        "ja" | "jp" => "🇯🇵".to_string(),
-        "leet" | "uwu" | "tiktok" | "neofit" => "🏴‍☠️".to_string(),
+        "ru" => "".to_string(),
+        "en" => "".to_string(),
+        "uk" | "ua" => "".to_string(),
+        "de" => "".to_string(),
+        "ja" | "jp" => "".to_string(),
+        "leet" | "uwu" | "tiktok" | "neofit" => "".to_string(),
         other => other.to_string(),
     }
 }
@@ -91,8 +91,8 @@ pub fn language_menu(lang: Lang) -> String {
     let mut html = t(lang, "hk.translations.choose_language");
     html.push('\n');
     html.push_str(&rich_button_row(&[
-        ("🇬🇧 English".to_string(), "g:lang:en".to_string()),
-        ("🇷🇺 Русский".to_string(), "g:lang:ru".to_string()),
+        ("English".to_string(), "g:lang:en".to_string()),
+        ("Русский".to_string(), "g:lang:ru".to_string()),
     ]));
     html.push('\n');
     html.push_str(&rich_button_row(&[(
@@ -111,13 +111,13 @@ pub fn meme_menu(lang: Lang) -> String {
     let mut html = t(lang, "hk.translations.choose_language");
     html.push('\n');
     html.push_str(&rich_button_row(&[
-        ("🏴‍☠️ 1337".to_string(), "g:lang:leet".to_string()),
-        ("🏴‍☠️ UwU".to_string(), "g:lang:uwu".to_string()),
+        ("1337".to_string(), "g:lang:leet".to_string()),
+        ("UwU".to_string(), "g:lang:uwu".to_string()),
     ]));
     html.push('\n');
     html.push_str(&rich_button_row(&[
-        ("🏴‍☠️ TikTokKid".to_string(), "g:lang:tiktok".to_string()),
-        ("🏴‍☠️ Neofit".to_string(), "g:lang:neofit".to_string()),
+        ("TikTokKid".to_string(), "g:lang:tiktok".to_string()),
+        ("Neofit".to_string(), "g:lang:neofit".to_string()),
     ]));
     html.push('\n');
     html.push_str(&rich_button_row(&[(

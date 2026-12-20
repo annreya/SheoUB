@@ -35,7 +35,7 @@ struct Mod {
 
 static TRANSLATE_PROVIDERS: &[&str] = &["telegram", "google"];
 
-static DEFAULT_PING_MESSAGE: &str = "<tg-emoji emoji-id=5920515922505765329>⚡️</tg-emoji> <b>𝙿𝚒𝚗𝚐: </b><code>{ping}</code><b> 𝚖𝚜 </b>\n<tg-emoji emoji-id=5900104897885376843>🕓</tg-emoji><b> 𝚄𝚙𝚝𝚒𝚖𝚎: </b><code>{uptime}</code>";
+static DEFAULT_PING_MESSAGE: &str = " <b>𝙿𝚒𝚗𝚐: </b><code>{ping}</code><b> 𝚖𝚜 </b>\n<b> 𝚄𝚙𝚝𝚒𝚖𝚎: </b><code>{uptime}</code>";
 pub(crate) const DEFAULT_INFO_BANNER: &str = "https://raw.githubusercontent.com/annreya/SheoUB/main/assets/sheoub-banner.jpg";
 
 fn pick(lang: Lang, pair: &(&'static str, &'static str)) -> &'static str {
@@ -117,7 +117,7 @@ static MODULES: &[Mod] = &[
                 id: "ping_emoji",
                 label: ("Эмодзи пинга", "Ping emoji"),
                 doc: ("Показывается, пока считается задержка ответа", "Shown while the reply delay is measured"),
-                kind: Kind::Text { default: "🪐", hidden: false },
+                kind: Kind::Text { default: "", hidden: false },
             },
         ],
     },
@@ -159,7 +159,7 @@ static MODULES: &[Mod] = &[
                 id: "alias_emoji",
                 label: ("Значок алиасов", "Alias bullet"),
                 doc: ("Чем помечать алиасы в списке .aliases", "Bullet used for aliases in .aliases"),
-                kind: Kind::Text { default: "<tg-emoji emoji-id=4974259868996207180>▪️</tg-emoji>", hidden: false },
+                kind: Kind::Text { default: "", hidden: false },
             },
         ],
     },
@@ -183,7 +183,7 @@ static MODULES: &[Mod] = &[
                 id: "ping_emoji",
                 label: ("Эмодзи пинга", "Ping emoji"),
                 doc: ("Показывается, пока считается задержка ответа", "Shown while the reply delay is measured"),
-                kind: Kind::Text { default: "🪐", hidden: false },
+                kind: Kind::Text { default: "", hidden: false },
             },
             Opt {
                 id: "banner_url",
@@ -519,7 +519,7 @@ fn render_external_module(account: &AccountRuntime, stem: &str) -> Option<String
     let body = if module.description.trim().is_empty() {
         hk(lang, "no_options")
     } else {
-        format!("<i>ℹ️ {}</i>", escape_html(module.description.trim()))
+        format!("<i> {}</i>", escape_html(module.description.trim()))
     };
     let mut html = fill_placeholders(
         &hk(lang, "configuring_mod"),
@@ -538,7 +538,7 @@ pub fn render_module(account: &AccountRuntime, module_id: &str) -> Option<String
         let value = get_val(account, module, opt);
         let hidden = is_hidden_opt(opt);
         lines.push(format!(
-            "<tg-emoji emoji-id=5253713110111365241>▫️</tg-emoji> <b>{}</b>: {}",
+            " <b>{}</b>: {}",
             escape_html(opt_label(lang, opt)),
             prep_value(&value, hidden, false)
         ));
@@ -609,9 +609,9 @@ pub fn render_option(
         Kind::Bool { .. } => {
             let flag = matches!(current, Val::Bool(true));
             let label = if flag {
-                if lang == Lang::En { "❌ Turn off".to_string() } else { "❌ Выключить".to_string() }
+                if lang == Lang::En { " Turn off".to_string() } else { " Выключить".to_string() }
             } else {
-                if lang == Lang::En { "✅ Turn on".to_string() } else { "✅ Включить".to_string() }
+                if lang == Lang::En { " Turn on".to_string() } else { " Включить".to_string() }
             };
             rows.push(button(
                 &label,
@@ -639,7 +639,7 @@ pub fn render_option(
                 let buttons: Vec<(String, String)> = chunk
                     .iter()
                     .map(|value| {
-                        let icon = if current_text.eq_ignore_ascii_case(value) { "✓" } else { "○" };
+                        let icon = if current_text.eq_ignore_ascii_case(value) { "[x]" } else { "[ ]" };
                         let shown = if value.chars().count() < 20 {
                             value.to_string()
                         } else {
@@ -840,7 +840,7 @@ pub async fn handle_callback(
                         &account.sanitize_html(html),
                     )
                     .await?;
-                    api.answer_callback(cb_id, "✅", false).await;
+                    api.answer_callback(cb_id, "", false).await;
                 }
                 Err(error) => {
                     let html = render_validation_error(account, module.id, opt.id, &error);
@@ -932,7 +932,7 @@ pub async fn handle_callback(
                 &account.sanitize_html(html),
             )
             .await?;
-            api.answer_callback(cb_id, "✍️", false).await;
+            api.answer_callback(cb_id, "", false).await;
             return Ok(());
         }
         _ => {}

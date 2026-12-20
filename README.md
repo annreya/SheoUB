@@ -135,21 +135,21 @@ default_grants = []
 max_memory_mb = 16
 
 [theme]
-brand = "✦"
-sub_bullet = "◦"
+brand = ""
+sub_bullet = ""
 
 [theme.icons]
-ok = "✅"
-err = "❌"
-info = "ℹ️"
-warn = "⚠️"
+ok = ""
+err = ""
+info = ""
+warn = ""
 bullet = "•"
-arrow = "→"
-command = "⌘"
-module = "🧩"
-star = "⭐"
-clock = "🕒"
-user = "👤"
+arrow = ""
+command = ""
+module = ""
+star = ""
+clock = ""
+user = ""
 ```
 
 ## Структура проекта
@@ -158,7 +158,7 @@ user = "👤"
 crates/
   sheo-core/   конфиг, хранилище, i18n (ru/en), темы, права, утилиты
   sheo-tl/     grammers (MTProto, слой 237): сессии, вход, rich-отправка/редактирование
-  sheo-ui/     конструктор rich-страниц (блоки → Rich HTML + текстовый fallback)
+  sheo-ui/     конструктор rich-страниц (блоки  Rich HTML + текстовый fallback)
   sheo-plugins/ WASM-рантайм плагинов (wasmi, права через гранты)
   sheo-app/    реестр модулей, рантайм аккаунта, диспетчер, BotFather-автосоздание, модули
   sheo/        бинарник CLI (run / login / accounts)

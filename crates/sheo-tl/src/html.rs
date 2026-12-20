@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn handles_emoji_utf16_offsets() {
-        let parsed = parse_html("😀 <b>ok</b>");
+        let parsed = parse_html("\u{1F600} <b>ok</b>");
         let tl::enums::MessageEntity::Bold(b) = &parsed.entities[0] else { panic!() };
         assert_eq!(b.offset, 3);
         assert_eq!(b.length, 2);
@@ -311,8 +311,8 @@ mod tests {
 
     #[test]
     fn handles_links_quotes_and_custom_emoji() {
-        let parsed = parse_html("<tg-emoji emoji-id=\"123\">⚡</tg-emoji> <a href=\"https://e.com\">link</a><blockquote expandable>q</blockquote>");
-        assert!(parsed.text.contains("⚡ link"));
+        let parsed = parse_html("<tg-emoji emoji-id=\"123\">\u{26A1}</tg-emoji> <a href=\"https://e.com\">link</a><blockquote expandable>q</blockquote>");
+        assert!(parsed.text.contains("\u{26A1} link"));
         assert!(parsed.entities.iter().any(|e| matches!(e, tl::enums::MessageEntity::CustomEmoji(x) if x.document_id == 123)));
         assert!(parsed.entities.iter().any(|e| matches!(e, tl::enums::MessageEntity::TextUrl(x) if x.url == "https://e.com")));
         assert!(parsed.entities.iter().any(|e| matches!(e, tl::enums::MessageEntity::Blockquote(x) if x.collapsed)));

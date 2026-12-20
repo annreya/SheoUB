@@ -40,7 +40,7 @@ impl Module for AiModule {
             return answer_html(ctx, html.to_string()).await;
         }
         if resolve_ai(&ctx.account).is_none() {
-            let html = "<b>ИИ выключен.</b>\nВключи его в <code>.cfg ai</code> → «ИИ-помощник».";
+            let html = "<b>ИИ выключен.</b>\nВключи его в <code>.cfg ai</code>  «ИИ-помощник».";
             return answer_html(ctx, html.to_string()).await;
         }
         match request_chat(
@@ -346,8 +346,8 @@ fn extract_code(response: &str) -> String {
 
 fn yes_no_buttons(token: &str) -> String {
     rich_button_row(&[
-        ("✅ Да".to_string(), format!("a:{token}:yes")),
-        ("❌ Нет".to_string(), format!("a:{token}:no")),
+        (" Да".to_string(), format!("a:{token}:yes")),
+        (" Нет".to_string(), format!("a:{token}:no")),
     ])
 }
 
@@ -364,7 +364,7 @@ fn malicious_html(file_name: &str, reason: &str, source_len: usize) -> String {
         escape_html(reason.trim())
     };
     format!(
-        "⚠️ <b>Внимание! Модуль может быть вредоносным</b>\n\n<b>Файл:</b> <code>{}</code>\n<b>Размер:</b> <code>{} байт</code>\n<b>Причина:</b> <i>{}</i>\n\n<b>Загружать модуль?</b>",
+        " <b>Внимание! Модуль может быть вредоносным</b>\n\n<b>Файл:</b> <code>{}</code>\n<b>Размер:</b> <code>{} байт</code>\n<b>Причина:</b> <i>{}</i>\n\n<b>Загружать модуль?</b>",
         escape_html(file_name),
         source_len,
         reason_text
@@ -373,7 +373,7 @@ fn malicious_html(file_name: &str, reason: &str, source_len: usize) -> String {
 
 fn fix_html(file_name: &str, error: &str) -> String {
     format!(
-        "⚠️ <b>В модуле найдены ошибки</b>\n\n<b>Файл:</b> <code>{}</code>\n<blockquote expandable><code>{}</code></blockquote>\n\n<b>Попробовать исправить с помощью ИИ?</b>",
+        " <b>В модуле найдены ошибки</b>\n\n<b>Файл:</b> <code>{}</code>\n<blockquote expandable><code>{}</code></blockquote>\n\n<b>Попробовать исправить с помощью ИИ?</b>",
         escape_html(file_name),
         escape_html(error.trim())
     )
@@ -429,7 +429,7 @@ pub async fn handle_compile_error(
         return send_fix_prompt_direct(ctx, source, file_name, error, 0).await;
     }
     let html = format!(
-        "❌ <b>Ошибка компиляции модуля</b>\n<blockquote expandable><code>{}</code></blockquote>",
+        " <b>Ошибка компиляции модуля</b>\n<blockquote expandable><code>{}</code></blockquote>",
         escape_html(error.trim())
     );
     answer_html(ctx, html).await
@@ -473,7 +473,7 @@ pub async fn handle_install_error(
         return send_fix_prompt_direct(ctx, source, file_name, error, 0).await;
     }
     let html = format!(
-        "❌ <b>Не удалось загрузить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
+        " <b>Не удалось загрузить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
         escape_html(error.trim())
     );
     answer_html(ctx, html).await
@@ -534,7 +534,7 @@ async fn send_load_confirm_edit(
     let text = if stage <= 1 {
         malicious_html(file_name, reason, source.len())
     } else {
-        "⚠️ <b>Вы уверены, что не хотите загружать модуль?</b>\n\n<i>Модуль помечен ИИ как потенциально опасный. Нажмите «Нет» ещё раз, чтобы точно отменить загрузку.</i>".to_string()
+        " <b>Вы уверены, что не хотите загружать модуль?</b>\n\n<i>Модуль помечен ИИ как потенциально опасный. Нажмите «Нет» ещё раз, чтобы точно отменить загрузку.</i>".to_string()
     };
     let html = format!("{}\n{}", text, yes_no_buttons(&token));
     edit_text_panel(api, inline_message_id, chat_id, message_id, &account.sanitize_html(html)).await
@@ -569,7 +569,7 @@ async fn continue_after_fix_edit(
             return send_fix_prompt_edit(account, api, inline_message_id, chat_id, message_id, &source, file_name, &error, attempt).await;
         }
         let html = format!(
-            "❌ <b>Не удалось исправить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
+            " <b>Не удалось исправить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
             escape_html(error.trim())
         );
         return edit_text_panel(api, inline_message_id, chat_id, message_id, &account.sanitize_html(html)).await;
@@ -631,7 +631,7 @@ async fn continue_after_fix_edit(
                 .await;
             }
             let html = format!(
-                "❌ <b>Не удалось загрузить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
+                " <b>Не удалось загрузить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
                 escape_html(error.trim())
             );
             edit_text_panel(api, inline_message_id, chat_id, message_id, &account.sanitize_html(html)).await
@@ -687,7 +687,7 @@ pub async fn handle_callback(
                         .await?;
                     } else {
                         let html = format!(
-                            "❌ <b>Не удалось загрузить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
+                            " <b>Не удалось загрузить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
                             escape_html(error.trim())
                         );
                         edit_text_panel(api, inline_message_id, chat_id, message_id, &account.sanitize_html(html)).await?;
@@ -733,7 +733,7 @@ pub async fn handle_callback(
                 inline_message_id,
                 chat_id,
                 message_id,
-                &account.sanitize_html("<p>🤖 <b>Исправляю модуль…</b></p>".to_string()),
+                &account.sanitize_html("<p> <b>Исправляю модуль…</b></p>".to_string()),
             )
             .await?;
             match fix_code(account, &source, error).await {
@@ -752,7 +752,7 @@ pub async fn handle_callback(
                 }
                 Err(err) => {
                     let html = format!(
-                        "❌ <b>ИИ не смог исправить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
+                        " <b>ИИ не смог исправить модуль</b>\n<blockquote expandable><code>{}</code></blockquote>",
                         escape_html(&err)
                     );
                     edit_text_panel(api, inline_message_id, chat_id, message_id, &account.sanitize_html(html)).await?;

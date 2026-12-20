@@ -614,7 +614,7 @@ impl TestReport {
     }
 
     fn add(&mut self, name: &str, ok: bool, elapsed_ms: u128, note: String) {
-        let mark = if ok { "✓" } else { "✗" };
+        let mark = if ok { "OK" } else { "FAIL" };
         println!("  {mark} {name}: {note} ({elapsed_ms} мс)");
         let _ = std::io::stdout().flush();
         self.results.push((name.to_string(), ok, elapsed_ms, note));

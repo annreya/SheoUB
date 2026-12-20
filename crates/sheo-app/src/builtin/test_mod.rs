@@ -97,9 +97,9 @@ async fn send_log_entries(
             let target = escape_html(&entry.target);
             let message = escape_html(&entry.message).replace('\n', "\n");
             let html = format!(
-                "<p><b>{target}</b></p>\n<p>🎯 <b>Source:</b> <code>{target}</code></p>\n<p><b>❓ Error:</b></p>\n<pre><code class=\"language-python\">{message}</code></pre>\n<blockquote expandable><b>🪐 Full traceback</b>\n<pre><code class=\"language-python\">{message}</code></pre></blockquote>"
+                "<p><b>{target}</b></p>\n<p><b>Source:</b> <code>{target}</code></p>\n<p><b>Error:</b></p>\n<pre><code class=\"language-python\">{message}</code></pre>\n<blockquote expandable><b>Full traceback</b>\n<pre><code class=\"language-python\">{message}</code></pre></blockquote>"
             );
-            account.tg.send_html(peer, html, reply_to, true).await?;
+            account.tg.send_html(peer, account.sanitize_html(html), reply_to, true).await?;
         } else {
             pending.push_str(&entry.format_line());
             pending.push('\n');
@@ -125,7 +125,7 @@ async fn send_code_chunks(
         .collect();
     for chunk in chunks {
         let html = format!("<code>{}</code>", escape_html(&chunk));
-        account.tg.send_html(peer, html, reply_to, true).await?;
+        account.tg.send_html(peer, account.sanitize_html(html), reply_to, true).await?;
     }
     Ok(())
 }

@@ -63,16 +63,16 @@ fn platform_emoji(platform: bool) -> String {
     match std::env::consts::OS {
         "windows" => {
             if platform {
-                "<tg-emoji emoji-id=5469825590884310445>💻</tg-emoji>".to_string()
+                "".to_string()
             } else {
-                "💻".to_string()
+                "".to_string()
             }
         }
-        "linux" => "🐧".to_string(),
-        "macos" => "🍏".to_string(),
-        "android" => "📱".to_string(),
-        "ios" => "📱".to_string(),
-        _ => "🪐".to_string(),
+        "linux" => "".to_string(),
+        "macos" => "".to_string(),
+        "android" => "".to_string(),
+        "ios" => "".to_string(),
+        _ => "".to_string(),
     }
 }
 
@@ -391,7 +391,7 @@ impl InfoModule {
         let template = custom_message
             .clone()
             .unwrap_or_else(|| t(lang, "hk.heroku_info.info_message"));
-        let ping_emoji = store_string(account, "info.ping_emoji").unwrap_or_else(|| "🪐".to_string());
+        let ping_emoji = store_string(account, "info.ping_emoji").unwrap_or_else(|| "".to_string());
         if custom_message
             .as_deref()
             .map(|value| value.contains("{ping}"))
@@ -511,7 +511,7 @@ impl InfoModule {
         }
         if !template.contains("{rust_ver}") {
             html.push_str(&format!(
-                "\n<blockquote>🦀 <b>Rust</b>: <code>{}</code></blockquote>",
+                "\n<blockquote><b>Rust</b>: <code>{}</code></blockquote>",
                 escape_html(&rust_ver)
             ));
         }

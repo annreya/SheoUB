@@ -213,7 +213,7 @@ async def send_file(message, file=None, caption="", **kwargs):
 
 
 def get_platform_emoji(*args, **kwargs):
-    return "🪐"
+    return ""
 
 
 def get_named_platform(*args, **kwargs):

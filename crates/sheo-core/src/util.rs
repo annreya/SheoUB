@@ -335,28 +335,24 @@ pub fn strip_emojis(input: &str) -> String {
     out.trim().to_string()
 }
 
-/// Replaces premium-only custom emoji tags with their regular emoji fallback.
-/// Regular emoji are allowed for non-premium accounts and must stay visible.
+/// Removes emoji (including emoji fallback of `<tg-emoji>` tags) and empty 【】.
 pub fn strip_emojis_html(html: &str) -> String {
     let mut cleaned = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(start) = rest.find("<tg-emoji") {
         cleaned.push_str(&rest[..start]);
         let after = &rest[start..];
-        if let Some(open_end) = after.find('>') {
-            let inner_start = open_end + 1;
-            if let Some(close_rel) = after[inner_start..].find("</tg-emoji>") {
-                cleaned.push_str(&after[inner_start..inner_start + close_rel]);
-                rest = &after[inner_start + close_rel + "</tg-emoji>".len()..];
-                continue;
-            }
-            rest = &after[inner_start..];
+        if let Some(end) = after.find("</tg-emoji>") {
+            rest = &after[end + "</tg-emoji>".len()..];
+        } else if let Some(end) = after.find('>') {
+            rest = &after[end + 1..];
         } else {
             rest = "";
         }
     }
     cleaned.push_str(rest);
-    cleaned
+    let cleaned = cleaned.replace("【】", "");
+    strip_emojis(&cleaned)
 }
 
 #[cfg(test)]
@@ -412,17 +408,17 @@ mod tests {
 
     #[test]
     fn strips_emojis_and_custom_emoji_tags() {
-        assert_eq!(strip_emojis("🧩 Help"), "Help");
-        assert_eq!(strip_emojis("✅ включено"), "включено");
-        assert_eq!(strip_emojis("Привет 👋 мир"), "Привет мир");
+        assert_eq!(strip_emojis("\u{1F9E9} Help"), "Help");
+        assert_eq!(strip_emojis("\u{2705} включено"), "включено");
+        assert_eq!(strip_emojis("Привет \u{1F44B} мир"), "Привет мир");
         assert_eq!(strip_emojis("⌘ ◦ • →"), "⌘ ◦ • →");
         assert_eq!(
-            strip_emojis_html("<p>😎 <b>Готово</b></p>"),
-            "<p>😎 <b>Готово</b></p>"
+            strip_emojis_html("<p>\u{1F60E} <b>Готово</b></p>"),
+            "<p><b>Готово</b></p>"
         );
         assert_eq!(
-            strip_emojis_html("<tg-emoji emoji-id=1>😎</tg-emoji> <b>Текст</b>"),
-            "😎 <b>Текст</b>"
+            strip_emojis_html("<tg-emoji emoji-id=1>\u{1F60E}</tg-emoji> <b>Текст</b>"),
+            "<b>Текст</b>"
         );
     }
 

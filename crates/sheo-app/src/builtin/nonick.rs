@@ -139,7 +139,7 @@ impl ExtraSettingsModule {
             .iter()
             .map(|id| {
                 format!(
-                    "▫️ <b><a href=\"tg://user?id={id}\">{id}</a></b>"
+                    " <b><a href=\"tg://user?id={id}\">{id}</a></b>"
                 )
             })
             .collect::<Vec<_>>()
@@ -192,7 +192,7 @@ impl ExtraSettingsModule {
         }
         let lines = chats
             .iter()
-            .map(|id| format!("▫️ <b><code>{id}</code></b>"))
+            .map(|id| format!(" <b><code>{id}</code></b>"))
             .collect::<Vec<_>>()
             .join("\n");
         let html = fill1(&hk(lang, "chat_nn_list"), &lines);
@@ -257,7 +257,7 @@ impl ExtraSettingsModule {
             .iter()
             .map(|cmd| {
                 format!(
-                    "▫️ <code>{}{}</code>",
+                    " <code>{}{}</code>",
                     escape_html(&prefix),
                     escape_html(cmd)
                 )
@@ -282,15 +282,15 @@ pub fn render_settings_menu(account: &AccountRuntime) -> String {
     html.push('\n');
     html.push_str(&rich_row(&[
         (
-            format!("{} NoNick", if no_nickname { "✓" } else { "○" }),
+            format!("{} NoNick", if no_nickname { "[on]" } else { "[off]" }),
             "g:menu:nonick".to_string(),
         ),
         (
-            format!("{} Grep", if grep { "✓" } else { "○" }),
+            format!("{} Grep", if grep { "[on]" } else { "[off]" }),
             "g:menu:grep".to_string(),
         ),
         (
-            format!("{} InlineLogs", if inlinelogs { "✓" } else { "○" }),
+            format!("{} InlineLogs", if inlinelogs { "[on]" } else { "[off]" }),
             "g:menu:inlinelogs".to_string(),
         ),
     ]));

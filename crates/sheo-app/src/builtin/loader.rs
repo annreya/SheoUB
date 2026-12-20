@@ -455,7 +455,7 @@ impl LoaderModule {
                     .join(" | ")
             };
             html.push_str(&format!(
-                "<h3>{}</h3>\n<p>☁️ {}</p>\n<blockquote expandable>{}</blockquote>\n",
+                "<h3>{}</h3>\n<p> {}</p>\n<blockquote expandable>{}</blockquote>\n",
                 hk_loader(lang, "avail_header"),
                 escape_html(repo.trim()),
                 names
@@ -544,7 +544,7 @@ impl LoaderModule {
         if !loaded.is_empty() {
             let lines = loaded
                 .iter()
-                .map(|name| format!("▫️ <code>{}</code>", escape_html(name)))
+                .map(|name| format!(" <code>{}</code>", escape_html(name)))
                 .collect::<Vec<_>>()
                 .join("\n");
             html.push_str(&format!("\n<blockquote expandable>{lines}</blockquote>"));
@@ -556,7 +556,7 @@ impl LoaderModule {
             );
             let lines = failed
                 .iter()
-                .map(|name| format!("▫️ <code>{}</code>", escape_html(name)))
+                .map(|name| format!(" <code>{}</code>", escape_html(name)))
                 .collect::<Vec<_>>()
                 .join("\n");
             html.push_str(&format!(
@@ -968,7 +968,7 @@ pub(crate) fn render_loaded_html(lang: Lang, prefix: &str, meta: &HModule, insta
         } else {
             escape_html(command.description.trim())
         };
-        lines.push(format!("▫️ {cmd_html} — {description}"));
+        lines.push(format!(" {cmd_html} — {description}"));
     }
     let commands_block = if lines.is_empty() {
         String::new()
@@ -979,7 +979,7 @@ pub(crate) fn render_loaded_html(lang: Lang, prefix: &str, meta: &HModule, insta
         String::new()
     } else {
         format!(
-            "\n<blockquote><i>ℹ️ {}</i></blockquote>",
+            "\n<blockquote><i> {}</i></blockquote>",
             escape_html(meta.description.trim())
         )
     };
@@ -989,10 +989,10 @@ pub(crate) fn render_loaded_html(lang: Lang, prefix: &str, meta: &HModule, insta
         .map(|version| format!(" <b><i>(v{})</i></b>", escape_html(version)))
         .unwrap_or_default();
     let faces = [
-        "ヽ(๑◠ܫ◠๑)ﾉ",
-        "(◕ᴥ◕ʋ)",
-        "ᕙ(`▽´)ᕗ",
-        "(✿◠‿◠)",
+        "ヽ(๑ܫ๑)ﾉ",
+        "(ᴥʋ)",
+        "ᕙ(`´)ᕗ",
+        "(‿)",
         "٩(^ᴗ^)۶",
         "ʕ•ᴥ•ʔ",
     ];
@@ -1020,7 +1020,7 @@ pub(crate) fn render_loaded_html(lang: Lang, prefix: &str, meta: &HModule, insta
     } else {
         let list = dependencies
             .iter()
-            .map(|dependency| format!("▫️ <code>{}</code>", escape_html(dependency)))
+            .map(|dependency| format!(" <code>{}</code>", escape_html(dependency)))
             .collect::<Vec<_>>()
             .join("\n");
         format!(
@@ -1144,7 +1144,7 @@ pub(crate) async fn handle_callback(
     } else if !failed.is_empty() {
         let list = failed
             .iter()
-            .map(|name| format!("▫️ <code>{}</code>", escape_html(name)))
+            .map(|name| format!(" <code>{}</code>", escape_html(name)))
             .collect::<Vec<_>>()
             .join("\n");
         format!(

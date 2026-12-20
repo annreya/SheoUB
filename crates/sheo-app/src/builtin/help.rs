@@ -126,7 +126,7 @@ fn collect_modules(account: &AccountRuntime) -> Vec<ModEntry> {
             hidden_key,
             name: module.name.clone(),
             description: module.description.clone(),
-            icon: "🐍".to_string(),
+            icon: "".to_string(),
             disabled: module.disabled,
             commands,
             heroku: Some(module),
@@ -227,10 +227,10 @@ fn command_names(entry: &ModEntry, prefix: &str) -> Vec<String> {
 fn module_label(entry: &ModEntry, _prefix: &str) -> String {
     let mut marks = String::new();
     if entry.disabled {
-        marks.push_str(" ⛔");
+        marks.push_str(" ");
     }
     if entry.hidden {
-        marks.push_str(" 👁");
+        marks.push_str(" ");
     }
     format!("{} {}{}", entry.icon, truncate(&entry.name, 30), marks)
 }
@@ -322,27 +322,6 @@ fn module_button(
     )
 }
 
-fn module_table_row(
-    entry: &ModEntry,
-    prefix: &str,
-    scope: i64,
-    page: usize,
-    filter: HelpFilter,
-) -> String {
-    let btn = inline_module_button(entry, prefix, scope, page, filter);
-    let names = command_names(entry, prefix);
-    let commands_html = if names.is_empty() {
-        "—".to_string()
-    } else {
-        names
-            .iter()
-            .map(|n| format!("<blockquote><code>{}</code></blockquote>", esc(&strip_cmd_suffix(n))))
-            .collect::<Vec<_>>()
-            .join("")
-    };
-    format!("<tr><td align=\"left\" valign=\"top\">{btn}</td><td align=\"left\" valign=\"top\">{commands_html}</td></tr>\n")
-}
-
 /// Renders the Rich Message help article for the chat `scope` and `page`.
 ///
 /// Supports Heroku's `.help` flags: `-f` shows hidden modules, `-c` only built-in
@@ -399,11 +378,24 @@ fn render_home(
             esc(&hk(lang, "help", "rich_core")),
             core_total
         ));
-        html.push_str("<table compact>\n");
         for entry in &core {
-            html.push_str(&module_table_row(entry, &prefix, scope, 0, filter));
+            if commands_layout(entry, &prefix) == CommandsLayout::Expanded {
+                let button = module_button(entry, &prefix, scope, 0, filter);
+                html.push_str(&rich_button_row(std::slice::from_ref(&button)));
+                html.push('\n');
+                if let Some(quote) = module_commands_quote(entry, &prefix) {
+                    html.push_str(&quote);
+                }
+            } else {
+                let btn = inline_module_button(entry, &prefix, scope, 0, filter);
+                let cmds = commands_line_html(entry, &prefix);
+                if cmds.is_empty() {
+                    html.push_str(&format!("<p>{btn}</p>\n"));
+                } else {
+                    html.push_str(&format!("<p>{btn} — {cmds}</p>\n"));
+                }
+            }
         }
-        html.push_str("</table>\n");
         html.push_str("</details>\n");
     }
     if !loaded.is_empty() {
@@ -412,11 +404,24 @@ fn render_home(
             esc(&hk(lang, "help", "rich_modules")),
             loaded_total
         ));
-        html.push_str("<table compact>\n");
         for entry in &loaded {
-            html.push_str(&module_table_row(entry, &prefix, scope, 0, filter));
+            if commands_layout(entry, &prefix) == CommandsLayout::Expanded {
+                let button = module_button(entry, &prefix, scope, 0, filter);
+                html.push_str(&rich_button_row(std::slice::from_ref(&button)));
+                html.push('\n');
+                if let Some(quote) = module_commands_quote(entry, &prefix) {
+                    html.push_str(&quote);
+                }
+            } else {
+                let btn = inline_module_button(entry, &prefix, scope, 0, filter);
+                let cmds = commands_line_html(entry, &prefix);
+                if cmds.is_empty() {
+                    html.push_str(&format!("<p>{btn}</p>\n"));
+                } else {
+                    html.push_str(&format!("<p>{btn} — {cmds}</p>\n"));
+                }
+            }
         }
-        html.push_str("</table>\n");
         html.push_str("</details>\n");
     }
     if core.is_empty() && loaded.is_empty() {
@@ -504,13 +509,13 @@ fn render_module(
     html.push_str("</details>\n");
 
     let status = if entry.disabled {
-        format!("⛔ {}", t(lang, "common.disabled"))
+        format!(" {}", t(lang, "common.disabled"))
     } else {
-        format!("✅ {}", t(lang, "common.enabled"))
+        format!(" {}", t(lang, "common.enabled"))
     };
     let mut meta = format!("{}: {status}", esc(&t(lang, "help.ui_status")));
     if entry.hidden {
-        meta.push_str(&format!(" · 👁 {}", t(lang, "help.ui_hidden_mark")));
+        meta.push_str(&format!(" ·  {}", t(lang, "help.ui_hidden_mark")));
     }
     html.push_str(&format!("<blockquote>{meta}</blockquote>\n"));
 
@@ -755,7 +760,7 @@ pub async fn start_onboarding(account: &Arc<AccountRuntime>) {
         return;
     };
     let chat_id = account.id;
-    let body = "👋 Добро пожаловать в SheoUB!\n\nЮзербот установлен. Давайте быстро настроим язык и периодичность резервных копий.";
+    let body = "Добро пожаловать в SheoUB!\n\nЮзербот установлен. Давайте быстро настроим язык и периодичность резервных копий.";
     let html = format!(
         "<p>{}</p>\n{}",
         esc(&body).replace('\n', "<br>"),
@@ -824,13 +829,13 @@ pub async fn handle_callback(
     // First-run onboarding (`onb:...`).
     if data.starts_with("onb:") {
         if data == "onb:step:lang" {
-            let rows = rich_button_row(&[("🇷🇺 Русский".to_string(), "onb:lang:ru".to_string())])
+            let rows = rich_button_row(&[("Русский".to_string(), "onb:lang:ru".to_string())])
                 + "\n"
-                + &rich_button_row(&[("🇬🇧 English".to_string(), "onb:lang:en".to_string())])
+                + &rich_button_row(&[("English".to_string(), "onb:lang:en".to_string())])
                 + "\n"
-                + &rich_button_row(&[("🇺🇦 Українська".to_string(), "onb:lang:uk".to_string())]);
+                + &rich_button_row(&[("Українська".to_string(), "onb:lang:uk".to_string())]);
             let html = format!(
-                "<h1>🌐 Выберите язык</h1>\n<p>Язык можно будет сменить позже командой <code>.setlang</code>.</p>\n{rows}"
+                "<h1> Выберите язык</h1>\n<p>Язык можно будет сменить позже командой <code>.setlang</code>.</p>\n{rows}"
             );
             let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
             api.answer_callback(&cb_id, "", false).await;
@@ -850,7 +855,7 @@ pub async fn handle_callback(
                 + "\n"
                 + &rich_button_row(&[("Отключить".to_string(), "onb:backup:0".to_string())]);
             let html = format!(
-                "<h1>💾 Частота резервных копий</h1>\n<p>Бэкапы будут отправляться в топик «Backups» служебного форума. Периодичность можно изменить позже командой <code>.set_backup_period</code>.</p>\n{rows}"
+                "<h1> Частота резервных копий</h1>\n<p>Бэкапы будут отправляться в топик «Backups» служебного форума. Периодичность можно изменить позже командой <code>.set_backup_period</code>.</p>\n{rows}"
             );
             let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
             api.answer_callback(&cb_id, "", false).await;
@@ -872,10 +877,10 @@ pub async fn handle_callback(
             }
             let _ = crate::forums::backups_topic(account).await;
             let text = if hours == 0 {
-                "<h1>✅ Готово</h1>\n<p>Автоматические бэкапы отключены. Юзербот настроен и готов к работе.</p>".to_string()
+                "<h1> Готово</h1>\n<p>Автоматические бэкапы отключены. Юзербот настроен и готов к работе.</p>".to_string()
             } else {
                 format!(
-                    "<h1>✅ Готово</h1>\n<p>Бэкапы будут создаваться каждые {hours} ч. Юзербот настроен и готов к работе.</p>"
+                    "<h1> Готово</h1>\n<p>Бэкапы будут создаваться каждые {hours} ч. Юзербот настроен и готов к работе.</p>"
                 )
             };
             let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &text).await;
@@ -1419,7 +1424,7 @@ impl HelpModule {
                     .map(|version| format!(" (v{version})"))
                     .unwrap_or_default();
                 let mut page = Page::new()
-                    .h2(format!("🐍 {}{version}", module.name))
+                    .h2(format!(" {}{version}", module.name))
                     .p(if module.description.is_empty() {
                         t(lang, "help.ui_no_description")
                     } else {
@@ -1436,9 +1441,9 @@ impl HelpModule {
                     page = page.p(t(lang, "help.ui_banner"));
                 }
                 let status_text = if module.disabled {
-                    format!("⛔ {}", t(lang, "common.disabled"))
+                    format!(" {}", t(lang, "common.disabled"))
                 } else {
-                    format!("✅ {}", t(lang, "common.enabled"))
+                    format!(" {}", t(lang, "common.enabled"))
                 };
                 page = page.html(format!(
                     "<blockquote>{}: {}</blockquote>",
@@ -1552,9 +1557,9 @@ impl HelpModule {
             }
             page = page.details(
                 format!(
-                    "🐍 {} — Python-модуль{}",
+                    " {} — Python-модуль{}",
                     module.name,
-                    if module.disabled { " ⛔" } else { "" }
+                    if module.disabled { " " } else { "" }
                 ),
                 false,
                 vec![Block::Html(commands_block_html(&commands))],

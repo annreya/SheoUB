@@ -5,7 +5,7 @@ use sheo_core::t;
 
 use crate::registry::CommandContext;
 
-pub(crate) const DEFAULT_TEMPLATE: &str = "<tg-emoji emoji-id=5920515922505765329>⚡️</tg-emoji> <b>𝙿𝚒𝚗𝚐: </b><code>{ping}</code><b> 𝚖𝚜 </b>\n<tg-emoji emoji-id=5900104897885376843>🕓</tg-emoji><b> 𝚄𝚙𝚝𝚒𝚖𝚎: </b><code>{uptime}</code>";
+pub(crate) const DEFAULT_TEMPLATE: &str = " <b>𝙿𝚒𝚗𝚐: </b><code>{ping}</code><b> 𝚖𝚜 </b>\n<b> 𝚄𝚙𝚝𝚒𝚖𝚎: </b><code>{uptime}</code>";
 
 /// Port of Heroku `test.py::ping`.
 pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
@@ -23,7 +23,7 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
             _ => None,
         })
     };
-    let ping_emoji = config_string("test.ping_emoji").unwrap_or_else(|| "🪐".to_string());
+    let ping_emoji = config_string("test.ping_emoji").unwrap_or_else(|| "".to_string());
     let template = config_string("test.custom_message").unwrap_or_else(|| DEFAULT_TEMPLATE.to_string());
     let hint = config_string("test.hint").unwrap_or_default();
     let banner_url = config_string("test.banner_url").unwrap_or_default();

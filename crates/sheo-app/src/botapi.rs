@@ -37,19 +37,11 @@ impl BotApi {
     }
 
     fn sanitize_text(&self, text: &str) -> String {
-        if self.premium.load(Ordering::Relaxed) {
-            text.to_string()
-        } else {
-            sheo_core::util::strip_emojis(text)
-        }
+        sheo_core::util::strip_emojis(text)
     }
 
     fn sanitize_html(&self, html: &str) -> String {
-        if self.premium.load(Ordering::Relaxed) {
-            html.to_string()
-        } else {
-            sheo_core::util::strip_emojis_html(html)
-        }
+        sheo_core::util::strip_emojis_html(html)
     }
 
     async fn call(&self, method: &str, body: Value) -> anyhow::Result<Value> {
