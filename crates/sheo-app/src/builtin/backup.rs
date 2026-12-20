@@ -1,4 +1,4 @@
-//! Backups: full (`backup`), store only (`backupdb`), plugins (`backupmods`),
+﻿//! Backups: full (`backup`), store only (`backupdb`), plugins (`backupmods`),
 //! restoring and periodic automatic backups (`set_backup_period`).
 //!
 //! Files are written into `<data>/backups/` of the account.
@@ -27,26 +27,25 @@ impl Module for BackupModule {
     }
 
     fn description_key(&self) -> &'static str {
-        "module.backup.desc"
+        "hk.heroku_backup._cls_doc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("backup", "cmd.backup.desc")
-                .aliases(&["backupall"])
+            CommandDef::new("backupall", "hk.heroku_backup._cmd_doc_backupall")
                 .permission(Permission::Owner),
-            CommandDef::new("backupdb", "cmd.backupdb.desc").permission(Permission::Owner),
-            CommandDef::new("restoredb", "cmd.restoredb.desc")
+            CommandDef::new("backupdb", "hk.heroku_backup._cmd_doc_backupdb").permission(Permission::Owner),
+            CommandDef::new("restoredb", "hk.heroku_backup._cmd_doc_restoredb")
                 .permission(Permission::Owner)
                 .usage("[файл]"),
-            CommandDef::new("restoreall", "cmd.restoreall.desc")
+            CommandDef::new("restoreall", "hk.heroku_backup._cmd_doc_restoreall")
                 .permission(Permission::Owner)
                 .usage("[файл]"),
-            CommandDef::new("backupmods", "cmd.backupmods.desc").permission(Permission::Owner),
-            CommandDef::new("restoremods", "cmd.restoremods.desc")
+            CommandDef::new("backupmods", "hk.heroku_backup._cmd_doc_backupmods").permission(Permission::Owner),
+            CommandDef::new("restoremods", "hk.heroku_backup._cmd_doc_restoremods")
                 .permission(Permission::Owner)
                 .usage("[файл]"),
-            CommandDef::new("set_backup_period", "cmd.set_backup_period.desc")
+            CommandDef::new("set_backup_period", "hk.heroku_backup._cmd_doc_set_backup_period")
                 .permission(Permission::Owner)
                 .usage("<часы|0>"),
         ]
@@ -54,7 +53,7 @@ impl Module for BackupModule {
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
-            "backup" => self.backup(ctx).await,
+            "backupall" => self.backup(ctx).await,
             "backupdb" => self.backup_db(ctx).await,
             "restoredb" | "restoreall" => self.restore_store_command(ctx).await,
             "backupmods" => self.backup_mods(ctx).await,

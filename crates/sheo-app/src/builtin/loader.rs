@@ -18,41 +18,29 @@ impl Module for LoaderModule {
     }
 
     fn description_key(&self) -> &'static str {
-        "module.loader.desc"
+        "hk.loader._cls_doc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("modules", "cmd.modules.desc")
-                .aliases(&["modlist"])
-                .permission(Permission::Owner),
-            CommandDef::new("module", "cmd.module.desc")
-                .permission(Permission::Owner)
-                .usage("<модуль> <enable|disable>"),
-            CommandDef::new("togglemod", "cmd.togglemod.desc")
-                .permission(Permission::Owner)
-                .usage("<модуль>"),
-            CommandDef::new("loadmod", "cmd.loadmod.desc")
+            CommandDef::new("loadmod", "hk.loader._cmd_doc_loadmod")
                 .aliases(&["lm"])
                 .permission(Permission::Owner)
                 .usage("<ответ на .py файл>"),
-            CommandDef::new("unloadmod", "cmd.unloadmod.desc")
+            CommandDef::new("unloadmod", "hk.loader._cmd_doc_unloadmod")
                 .aliases(&["ulm"])
                 .permission(Permission::Owner)
                 .usage("[-f] <модуль>"),
-            CommandDef::new("ml", "cmd.ml.desc")
+            CommandDef::new("ml", "hk.loader._cmd_doc_ml")
                 .aliases(&["mlcmd"])
                 .permission(Permission::Owner)
                 .usage("<модуль>"),
-            CommandDef::new("clearmodules", "cmd.clearmodules.desc").permission(Permission::Owner),
+            CommandDef::new("clearmodules", "hk.loader._cmd_doc_clearmodules").permission(Permission::Owner),
         ]
     }
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
-            "modules" => self.list(ctx).await,
-            "module" => self.toggle(ctx).await,
-            "togglemod" => self.toggle_plain(ctx).await,
             "loadmod" => self.load_mod(ctx).await,
             "unloadmod" => self.unload_mod(ctx).await,
             "ml" => self.ml(ctx).await,
@@ -63,6 +51,7 @@ impl Module for LoaderModule {
 }
 
 impl LoaderModule {
+    #[allow(dead_code)]
     async fn list(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let theme = ctx.account.theme();
@@ -98,6 +87,7 @@ impl LoaderModule {
         ctx.reply_page(page).await
     }
 
+    #[allow(dead_code)]
     async fn toggle(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let theme = ctx.account.theme();
@@ -152,7 +142,7 @@ impl LoaderModule {
     }
 
     /// `togglemod <module>` flips the module state without an explicit action argument.
-    async fn toggle_plain(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+    pub(crate) async fn toggle_plain(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let theme = ctx.account.theme();
         let Some(raw) = ctx.first_arg() else {

@@ -1,8 +1,14 @@
-﻿use async_trait::async_trait;
-use sheo_core::util::{escape_html, heroku_uptime, html_to_plain};
+﻿//! Port of Heroku `heroku_info.py`.
+
+use std::time::Instant;
+
+use async_trait::async_trait;
+use sheo_core::util::{escape_html, heroku_uptime};
 use sheo_core::{Permission, t};
 
 use crate::registry::{CommandContext, CommandDef, Module};
+
+const DEFAULT_BANNER: &str = "https://raw.githubusercontent.com/Heroku-userbot/assets/refs/heads/main/heroku_info.jpg";
 
 pub struct InfoModule;
 
@@ -13,31 +19,40 @@ impl Module for InfoModule {
     }
 
     fn description_key(&self) -> &'static str {
-        "module.info.desc"
+        "hk.heroku_info._cls_doc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("info", "cmd.info.desc")
-                .aliases(&["about", "infocmd"])
+            CommandDef::new("info", "hk.heroku_info._cmd_doc_info")
                 .permission(Permission::Everyone),
-            CommandDef::new("id", "cmd.id.desc").permission(Permission::Everyone),
-            CommandDef::new("ubinfo", "cmd.ubinfo.desc").permission(Permission::Everyone),
+            CommandDef::new("ubinfo", "hk.heroku_info._cmd_doc_ubinfo")
+                .permission(Permission::Everyone),
         ]
     }
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
-            "ubinfo" => self.ubinfo(ctx).await,
+            "ubinfo" => {
+                let html = t(ctx.lang, "hk.heroku_info.desc");
+                ctx.account.answer_html(ctx, html, false).await
+            }
             "info" => self.info(ctx).await,
-            "id" => self.id(ctx).await,
             _ => Ok(()),
         }
     }
 }
 
-fn store_bool(ctx: &CommandContext, key: &str, default: bool) -> bool {
-    ctx.account
+fn store_string(account: &crate::runtime::AccountRuntime, key: &str) -> Option<String> {
+    account
+        .store
+        .lock()
+        .ok()
+        .and_then(|store| store.get::<String>(key))
+}
+
+fn store_bool(account: &crate::runtime::AccountRuntime, key: &str, default: bool) -> bool {
+    account
         .store
         .lock()
         .ok()
@@ -45,69 +60,67 @@ fn store_bool(ctx: &CommandContext, key: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 
-fn store_string(ctx: &CommandContext, key: &str) -> Option<String> {
-    ctx.account
-        .store
-        .lock()
-        .ok()
-        .and_then(|store| store.get::<String>(key))
-        .filter(|value| !value.trim().is_empty())
+fn os_name() -> String {
+    match std::env::consts::OS {
+        "windows" => "Windows".to_string(),
+        "macos" => "macOS".to_string(),
+        "linux" => "Linux".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn platform_emoji(platform: bool) -> String {
+    match std::env::consts::OS {
+        "windows" => {
+            if platform {
+                "<tg-emoji emoji-id=5469825590884310445>💻</tg-emoji>".to_string()
+            } else {
+                "💻".to_string()
+            }
+        }
+        "linux" => "🐧".to_string(),
+        "macos" => "🍏".to_string(),
+        "android" => "📱".to_string(),
+        "ios" => "📱".to_string(),
+        _ => "🪐".to_string(),
+    }
 }
 
 impl InfoModule {
-    async fn answer_html(
-        &self,
-        ctx: &CommandContext,
-        html: String,
-        rich: bool,
-    ) -> anyhow::Result<()> {
-        let html = ctx.account.sanitize_html(html);
-        let fallback = ctx.account.sanitize_text(html_to_plain(&html));
-        if ctx.outgoing && ctx.message_id > 0 {
-            if rich {
-                if ctx
-                    .account
-                    .tg
-                    .edit_rich(ctx.peer, ctx.message_id, html.clone(), Some(fallback.clone()))
-                    .await
-                    .is_ok()
-                {
-                    return Ok(());
-                }
-            }
-            ctx.account
-                .tg
-                .edit_html(ctx.peer, ctx.message_id, html)
-                .await?;
-            return Ok(());
-        }
-        if rich {
-            return ctx.account.reply_rich_html(ctx, html, fallback).await;
-        }
-        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-        ctx.account.tg.send_html(ctx.peer, html, reply_to, false).await?;
-        Ok(())
-    }
-
-    async fn ubinfo(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let html = t(ctx.lang, "hk.heroku_info.desc");
-        self.answer_html(ctx, html, false).await
-    }
-
     async fn info(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let start = Instant::now();
         let lang = ctx.lang;
         let account = &ctx.account;
-        let rich_mode = store_bool(ctx, "info.rich_mode", true);
-        let banner_url = store_string(ctx, "info.banner_url").unwrap_or_default();
-        let template_key = if rich_mode {
-            "hk.heroku_info.rich_info_message"
-        } else {
-            "hk.heroku_info.info_message"
-        };
-        let template = store_string(ctx, "info.custom_message")
-            .unwrap_or_else(|| t(lang, template_key));
-
-        let me_name = escape_html(&account.user.full_name());
+        let rich_mode = store_bool(account, "info.rich_mode", false);
+        let banner_url = store_string(account, "info.banner_url")
+            .unwrap_or_else(|| DEFAULT_BANNER.to_string());
+        let custom_message = store_string(account, "info.custom_message")
+            .filter(|value| !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("none"));
+        let template = custom_message.clone().unwrap_or_else(|| {
+            t(
+                lang,
+                if rich_mode {
+                    "hk.heroku_info.rich_info_message"
+                } else {
+                    "hk.heroku_info.info_message"
+                },
+            )
+        });
+        let ping_emoji = store_string(account, "info.ping_emoji").unwrap_or_else(|| "🪐".to_string());
+        if custom_message
+            .as_deref()
+            .map(|value| value.contains("{ping}"))
+            .unwrap_or(false)
+        {
+            let initial = {
+                let cleaned = account.sanitize_text(ping_emoji);
+                if cleaned.trim().is_empty() { "…".to_string() } else { cleaned }
+            };
+            if ctx.outgoing && ctx.message_id > 0 {
+                let _ = account.tg.edit_text(ctx.peer, ctx.message_id, initial).await;
+            }
+        }
+        let me_name = escape_html(&account.user.full_name()).replace('{', "").replace('}', "");
         let me = format!(
             "<b><a href=\"tg://user?id={}\">{}</a></b>",
             account.id, me_name
@@ -115,7 +128,7 @@ impl InfoModule {
         let version = format!("<i>{}</i>", env!("CARGO_PKG_VERSION"));
         let prefix = format!("«<code>{}</code>»", escape_html(&ctx.account.prefix()));
         let uptime = heroku_uptime(account.uptime().as_secs());
-        let platform = std::env::consts::OS;
+        let host_platform = os_name();
         let hostname = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| "unknown".to_string());
@@ -123,23 +136,20 @@ impl InfoModule {
             .or_else(|_| std::env::var("USER"))
             .unwrap_or_else(|_| "unknown".to_string());
         let upd = t(lang, "hk.heroku_info.up-to-date");
-        let img = if rich_mode && !banner_url.is_empty() {
+        let img = if rich_mode && !banner_url.trim().is_empty() {
             format!("<img src=\"{}\"/>", escape_html(&banner_url))
         } else {
             String::new()
         };
-        let mut html = template;
-        if html.contains("{}") {
-            html = html.replacen("{}", "", 1);
-        }
-        let pairs = [
+        let ping = format!("{:.3}", start.elapsed().as_secs_f64() * 1000.0);
+        let values: Vec<(&str, String)> = vec![
             ("banner_url", banner_url.clone()),
             ("me", me),
             ("version", version),
-            ("build", "—".to_string()),
+            ("build", "https://github.com/annreya/SheoUB".to_string()),
             ("prefix", prefix),
-            ("platform", platform.to_string()),
-            ("platform_emoji", "🖥".to_string()),
+            ("platform", host_platform.clone()),
+            ("platform_emoji", platform_emoji(true)),
             ("upd", upd),
             ("python_ver", "—".to_string()),
             ("uptime", uptime),
@@ -148,55 +158,57 @@ impl InfoModule {
             ("branch", "main".to_string()),
             ("hostname", hostname),
             ("user", user),
-            ("os", platform.to_string()),
+            ("os", host_platform),
             ("kernel", "—".to_string()),
             ("htl_ver", "—".to_string()),
             ("git_status", String::new()),
             ("cpu", "—".to_string()),
-            ("ping", "0.000".to_string()),
+            ("ping", ping),
             ("img", img),
         ];
-        for (key, value) in &pairs {
-            html = html.replace(&format!("{{{key}}}"), value);
-        }
-        if rich_mode && banner_url.is_empty() {
-            html = html.replace("<figure><img src=\"\"/></figure>", "");
-        }
-        if !rich_mode && html.contains("<figure>") {
-            html = html.replace("<figure><img src=\"\"/></figure>", "");
-        }
-        self.answer_html(ctx, html, rich_mode).await
-    }
-
-    async fn id(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let lang = ctx.lang;
-        let theme = ctx.account.theme();
-        let chat_kind = if ctx.is_private {
-            t(lang, "id.private")
-        } else {
-            t(lang, "id.group")
+        let fill = |text: &str, report_missing: bool| -> String {
+            let mut out = text.to_string();
+            if out.contains("{}") {
+                out = out.replacen("{}", "", 1);
+            }
+            for (key, value) in &values {
+                out = out.replace(&format!("{{{key}}}"), value);
+            }
+            if report_missing {
+                let mut rest: String = out.clone();
+                let mut result = String::new();
+                while let Some(pos) = rest.find('{') {
+                    let after = rest[pos + 1..].to_string();
+                    if let Some(end) = after.find('}') {
+                        let name = &after[..end];
+                        if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                            result.push_str(&rest[..pos]);
+                            let placeholder = format!("{{{name}}}");
+                            let replacement = t(lang, "hk.heroku_info.missing_placeholder")
+                                .replace("{placeholder}", &escape_html(&placeholder))
+                                .replace("{prefix}", &escape_html(&ctx.account.prefix()));
+                            result.push_str(&replacement);
+                            rest = after[end + 1..].to_string();
+                            continue;
+                        }
+                    }
+                    let ch = rest.chars().next().unwrap();
+                    result.push(ch);
+                    rest = rest[ch.len_utf8()..].to_string();
+                }
+                result.push_str(&rest);
+                out = result;
+            }
+            out
         };
-        let mut rows = vec![
-            format!("{}: <code>{}</code>", t(lang, "id.chat_id"), ctx.chat_id),
-            format!("{}: {}", t(lang, "id.chat_type"), chat_kind),
-            format!("{}: <code>{}</code>", t(lang, "id.sender_id"), ctx.sender_id),
-        ];
-        if ctx.message_id > 0 {
-            rows.push(format!(
-                "{}: <code>{}</code>",
-                t(lang, "id.message_id"),
-                ctx.message_id
-            ));
+        let mut html = fill(&template, custom_message.is_some());
+        if rich_mode {
+            html = html.replace("\r\n", "<br>").replace('\n', "<br>");
+            return account.answer_html(ctx, html, true).await;
         }
-        if let Some(reply) = ctx.reply_to {
-            rows.push(format!("{}: <code>{}</code>", t(lang, "id.reply_to"), reply));
-        }
-        let html = format!(
-            "{} <b>{}</b>\n<blockquote>{}</blockquote>",
-            theme.icons.info,
-            escape_html(&t(lang, "id.title")),
-            rows.join("\n")
-        );
-        self.answer_html(ctx, html, false).await
+        // Plain mode. Heroku passes the banner as media; our text transport keeps the same caption.
+        let _ = banner_url;
+        // If custom_message has no {ping}, the message is edited in place by answer_html.
+        account.answer_html(ctx, html, false).await
     }
 }

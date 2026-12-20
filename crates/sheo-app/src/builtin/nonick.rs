@@ -1,266 +1,366 @@
-//! NoNick: control when commands are accepted in groups without mentioning the account.
+//! Port of Heroku `heroku_settings.py`: `.settings` inline menu and NoNick commands.
+
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use sheo_core::{Permission, t, tf};
-use sheo_ui::Page;
+use sheo_core::util::escape_html;
+use sheo_core::{Lang, Permission, t};
+use sheo_tl::PeerRef;
 
+use crate::botapi::BotApi;
 use crate::registry::{CommandContext, CommandDef, Module};
+use crate::runtime::AccountRuntime;
 
-pub struct NoNickModule;
+pub struct HerokuSettingsModule;
 
 #[async_trait]
-impl Module for NoNickModule {
+impl Module for HerokuSettingsModule {
     fn name(&self) -> &'static str {
-        "nonick"
+        "heroku_settings"
     }
 
     fn description_key(&self) -> &'static str {
-        "module.nonick.desc"
+        "hk.heroku_settings._cls_doc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("nonick", "cmd.nonick.desc")
-                .aliases(&["no_nickname"])
-                .permission(Permission::Owner)
-                .usage("[on|off]"),
-            CommandDef::new("nonickuser", "cmd.nonickuser.desc")
-                .permission(Permission::Owner)
-                .usage("<id|@username>"),
-            CommandDef::new("nonickusers", "cmd.nonickusers.desc").permission(Permission::Owner),
-            CommandDef::new("nonickchat", "cmd.nonickchat.desc").permission(Permission::Owner),
-            CommandDef::new("nonickchats", "cmd.nonickchats.desc").permission(Permission::Owner),
-            CommandDef::new("nonickcmdcmd", "cmd.nonickcmdcmd.desc")
-                .aliases(&["nonickcmd"])
-                .permission(Permission::Owner)
-                .usage("<команда>"),
-            CommandDef::new("nonickcmds", "cmd.nonickcmds.desc").permission(Permission::Owner),
+            CommandDef::new("settings", "hk.heroku_settings._cmd_doc_settings")
+                .permission(Permission::Owner),
+            CommandDef::new("nonickuser", "hk.heroku_settings._cmd_doc_nonickuser")
+                .permission(Permission::Owner),
+            CommandDef::new("nonickusers", "hk.heroku_settings._cmd_doc_nonickusers")
+                .permission(Permission::Owner),
+            CommandDef::new("nonickchat", "hk.heroku_settings._cmd_doc_nonickchat")
+                .permission(Permission::Owner),
+            CommandDef::new("nonickchats", "hk.heroku_settings._cmd_doc_nonickchats")
+                .permission(Permission::Owner),
+            CommandDef::new("nonickcmd", "hk.heroku_settings._cmd_doc_nonickcmd")
+                .permission(Permission::Owner),
+            CommandDef::new("nonickcmds", "hk.heroku_settings._cmd_doc_nonickcmds")
+                .permission(Permission::Owner),
         ]
     }
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
-            "nonick" => self.global(ctx).await,
-            "nonickuser" => self.toggle_user(ctx).await,
-            "nonickusers" => self.list_users(ctx).await,
-            "nonickchat" => self.toggle_chat(ctx).await,
-            "nonickchats" => self.list_chats(ctx).await,
-            "nonickcmdcmd" => self.toggle_cmd(ctx).await,
-            "nonickcmds" => self.list_cmds(ctx).await,
+            "settings" => self.settings(ctx).await,
+            "nonickuser" => self.nonick_user(ctx).await,
+            "nonickusers" => self.nonick_users(ctx).await,
+            "nonickchat" => self.nonick_chat(ctx).await,
+            "nonickchats" => self.nonick_chats(ctx).await,
+            "nonickcmd" => self.nonick_cmd(ctx).await,
+            "nonickcmds" => self.nonick_cmds(ctx).await,
             _ => Ok(()),
         }
     }
 }
 
-impl NoNickModule {
-    async fn reply(
-        &self,
-        ctx: &CommandContext,
-        ok: bool,
-        text: String,
-    ) -> anyhow::Result<()> {
-        let lang = ctx.lang;
-        let theme = ctx.account.theme();
-        let icon = if ok { &theme.icons.ok } else { &theme.icons.warn };
-        let page = Page::new()
-            .h2(format!("{icon} {}", t(lang, "nonick.title")))
-            .p(text);
-        ctx.reply_page(page).await
+fn hk(lang: Lang, key: &str) -> String {
+    t(lang, &format!("hk.heroku_settings.{key}"))
+}
+
+fn fill1(template: &str, value: &str) -> String {
+    template.replacen("{}", value, 1)
+}
+
+fn store_bool(account: &AccountRuntime, key: &str, default: bool) -> bool {
+    account
+        .store
+        .lock()
+        .ok()
+        .and_then(|store| store.get::<bool>(key))
+        .unwrap_or(default)
+}
+
+fn store_set_bool(account: &AccountRuntime, key: &str, value: bool) -> anyhow::Result<()> {
+    let mut store = account
+        .store
+        .lock()
+        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+    store.set(key, &value)?;
+    store.save()?;
+    Ok(())
+}
+
+impl HerokuSettingsModule {
+    async fn settings(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let html = render_settings_menu(&ctx.account);
+        let fallback = sheo_core::util::html_to_plain(&ctx.account.sanitize_html(html.clone()));
+        crate::builtin::cfg::send_menu(&ctx.account, ctx, html, fallback).await
     }
 
-    async fn global(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+    async fn nonick_user(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
-        let theme = ctx.account.theme();
-        let arg = ctx.first_arg().map(|s| s.to_lowercase());
-        let mut invalid = false;
-        let enabled = {
-            let mut store = ctx
+        if ctx.reply_to.is_none() {
+            return ctx
                 .account
-                .store
-                .lock()
-                .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            let mut value: bool = store.get("settings.no_nickname").unwrap_or(false);
-            if let Some(arg) = arg.as_deref() {
-                match arg {
-                    "on" | "enable" | "true" | "yes" | "вкл" => value = true,
-                    "off" | "disable" | "false" | "no" | "выкл" => value = false,
-                    _ => invalid = true,
-                }
-                if !invalid {
-                    store.set("settings.no_nickname", &value)?;
-                    store.save()?;
-                }
-            }
-            value
-        };
-        if invalid {
-            let text = tf(lang, "nonick.usage", &[("prefix", &ctx.account.prefix())]);
-            return self.reply(ctx, false, text).await;
+                .answer_html(ctx, hk(lang, "reply_required"), false)
+                .await;
         }
-        let state = if enabled {
-            t(lang, "nonick.state_on")
+        let Some(info) = ctx.reply_sender_info().await else {
+            return ctx
+                .account
+                .answer_html(ctx, hk(lang, "reply_required"), false)
+                .await;
+        };
+        let user_id = info.id;
+        let mut list = ctx.account.nonick_users();
+        let enabled = if let Some(index) = list.iter().position(|id| *id == user_id) {
+            list.remove(index);
+            false
         } else {
-            t(lang, "nonick.state_off")
+            list.push(user_id);
+            true
         };
-        let page = Page::new()
-            .h2(format!("{} {}", theme.icons.star, t(lang, "nonick.title")))
-            .p(tf(lang, "nonick.current", &[("state", &state)]))
-            .p(t(lang, "nonick.note"))
-            .footer(tf(lang, "nonick.usage", &[("prefix", &ctx.account.prefix())]));
-        ctx.reply_page(page).await
-    }
-
-    async fn toggle_user(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let lang = ctx.lang;
-        let raw = ctx.first_arg().map(str::to_string);
-        let target = match crate::targets::resolve_user_target(ctx, raw.as_deref()).await {
-            Ok(user) => user.id,
-            Err(crate::targets::TargetError::NotFound(value)) => {
-                let text = tf(lang, "settings.target_not_found", &[("target", &value)]);
-                return self.reply(ctx, false, text).await;
-            }
-            Err(_) => {
-                let text = tf(lang, "nonick.usage_user", &[("prefix", &ctx.account.prefix())]);
-                return self.reply(ctx, false, text).await;
-            }
-        };
-        let enabled = {
+        {
             let mut store = ctx
                 .account
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            let mut list: Vec<i64> = store.get("settings.nonick_users").unwrap_or_default();
-            let enabled = if list.contains(&target) {
-                list.retain(|id| *id != target);
-                false
-            } else {
-                list.push(target);
-                true
-            };
             store.set("settings.nonick_users", &list)?;
             store.save()?;
-            enabled
-        };
-        let key = if enabled {
-            "nonick.user_toggled_on"
-        } else {
-            "nonick.user_toggled_off"
-        };
-        let text = tf(lang, key, &[("id", &target.to_string())]);
-        self.reply(ctx, true, text).await
+        }
+        let state = hk(lang, if enabled { "nn_on" } else { "nn_off" });
+        let html = fill1(&hk(lang, "user_nn"), &state);
+        ctx.account.answer_html(ctx, html, false).await
     }
 
-    async fn list_users(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+    async fn nonick_users(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let users = ctx.account.nonick_users();
         if users.is_empty() {
-            return self.reply(ctx, false, t(lang, "nonick.nothing")).await;
+            return ctx
+                .account
+                .answer_html(ctx, hk(lang, "nothing"), false)
+                .await;
         }
-        let items = users.iter().map(|id| id.to_string()).collect();
-        let theme = ctx.account.theme();
-        let page = Page::new()
-            .h2(format!("{} {}", theme.icons.user, t(lang, "nonick.users_title")))
-            .list(items);
-        ctx.reply_page(page).await
+        let lines = users
+            .iter()
+            .map(|id| {
+                format!(
+                    "▫️ <b><a href=\"tg://user?id={id}\">{id}</a></b>"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let html = fill1(&hk(lang, "user_nn_list"), &lines);
+        ctx.account.answer_html(ctx, html, false).await
     }
 
-    async fn toggle_chat(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+    async fn nonick_chat(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         if ctx.is_private {
-            return self.reply(ctx, false, t(lang, "nonick.private_not_allowed")).await;
+            return ctx
+                .account
+                .answer_html(ctx, hk(lang, "private_not_allowed"), false)
+                .await;
         }
-        let chat = ctx.chat_id;
-        let enabled = {
+        let chat_id = ctx.chat_id;
+        let mut list = ctx.account.nonick_chats();
+        let enabled = if let Some(index) = list.iter().position(|id| *id == chat_id) {
+            list.remove(index);
+            false
+        } else {
+            list.push(chat_id);
+            true
+        };
+        {
             let mut store = ctx
                 .account
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            let mut list: Vec<i64> = store.get("settings.nonick_chats").unwrap_or_default();
-            let enabled = if list.contains(&chat) {
-                list.retain(|id| *id != chat);
-                false
-            } else {
-                list.push(chat);
-                true
-            };
             store.set("settings.nonick_chats", &list)?;
             store.save()?;
-            enabled
-        };
-        let key = if enabled {
-            "nonick.chat_toggled_on"
-        } else {
-            "nonick.chat_toggled_off"
-        };
-        let text = tf(lang, key, &[("chat", &chat.to_string())]);
-        self.reply(ctx, true, text).await
+        }
+        let state = hk(lang, if enabled { "nn_on" } else { "nn_off" });
+        let mut html = hk(lang, "cmd_nn");
+        html = html.replacen("{}", &escape_html(&chat_id.to_string()), 1);
+        html = html.replacen("{}", &state, 1);
+        ctx.account.answer_html(ctx, html, false).await
     }
 
-    async fn list_chats(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+    async fn nonick_chats(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let chats = ctx.account.nonick_chats();
         if chats.is_empty() {
-            return self.reply(ctx, false, t(lang, "nonick.nothing")).await;
+            return ctx
+                .account
+                .answer_html(ctx, hk(lang, "nothing"), false)
+                .await;
         }
-        let items = chats.iter().map(|id| id.to_string()).collect();
-        let theme = ctx.account.theme();
-        let page = Page::new()
-            .h2(format!("{} {}", theme.icons.command, t(lang, "nonick.chats_title")))
-            .list(items);
-        ctx.reply_page(page).await
+        let lines = chats
+            .iter()
+            .map(|id| format!("▫️ <b><code>{id}</code></b>"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let html = fill1(&hk(lang, "chat_nn_list"), &lines);
+        ctx.account.answer_html(ctx, html, false).await
     }
 
-    async fn toggle_cmd(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+    async fn nonick_cmd(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
-        let Some(raw) = ctx.first_arg() else {
-            let text = tf(lang, "nonick.usage_cmd", &[("prefix", &ctx.account.prefix())]);
-            return self.reply(ctx, false, text).await;
+        let raw = ctx.args.trim();
+        if raw.is_empty() {
+            return ctx
+                .account
+                .answer_html(ctx, hk(lang, "no_cmd"), false)
+                .await;
+        }
+        let known = ctx.registry.find(&raw.to_lowercase()).is_some()
+            || crate::heroku_mods::find_command(&ctx.account, raw).is_some();
+        if !known {
+            let html = fill1(&hk(lang, "cmd404"), &escape_html(raw));
+            return ctx.account.answer_html(ctx, html, false).await;
+        }
+        let command = raw.to_string();
+        let mut list = ctx.account.nonick_cmds();
+        let enabled = if let Some(index) = list.iter().position(|name| name == &command) {
+            list.remove(index);
+            false
+        } else {
+            list.push(command.clone());
+            true
         };
-        let name = raw.trim().trim_start_matches('.').to_lowercase();
-        let Some(command) = ctx.registry.find(&name) else {
-            let text = tf(lang, "settings.cmd404", &[("name", &name)]);
-            return self.reply(ctx, false, text).await;
-        };
-        let canonical = command.def.name.to_string();
-        let enabled = {
+        {
             let mut store = ctx
                 .account
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            let mut list: Vec<String> = store.get("settings.nonick_cmds").unwrap_or_default();
-            let enabled = if list.iter().any(|item| item == &canonical) {
-                list.retain(|item| item != &canonical);
-                false
-            } else {
-                list.push(canonical.clone());
-                true
-            };
             store.set("settings.nonick_cmds", &list)?;
             store.save()?;
-            enabled
-        };
-        let key = if enabled {
-            "nonick.cmd_toggled_on"
-        } else {
-            "nonick.cmd_toggled_off"
-        };
-        let text = tf(lang, key, &[("command", &canonical)]);
-        self.reply(ctx, true, text).await
+        }
+        let state = hk(lang, if enabled { "nn_on" } else { "nn_off" });
+        let mut html = hk(lang, "cmd_nn");
+        html = html.replacen(
+            "{}",
+            &escape_html(&format!("{}{}", ctx.account.prefix(), command)),
+            1,
+        );
+        html = html.replacen("{}", &state, 1);
+        ctx.account.answer_html(ctx, html, false).await
     }
 
-    async fn list_cmds(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+    async fn nonick_cmds(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let cmds = ctx.account.nonick_cmds();
         if cmds.is_empty() {
-            return self.reply(ctx, false, t(lang, "nonick.nothing")).await;
+            return ctx
+                .account
+                .answer_html(ctx, hk(lang, "nothing"), false)
+                .await;
         }
-        let theme = ctx.account.theme();
-        let page = Page::new()
-            .h2(format!("{} {}", theme.icons.command, t(lang, "nonick.cmds_title")))
-            .list(cmds);
-        ctx.reply_page(page).await
+        let prefix = ctx.account.prefix();
+        let lines = cmds
+            .iter()
+            .map(|cmd| {
+                format!(
+                    "▫️ <code>{}{}</code>",
+                    escape_html(&prefix),
+                    escape_html(cmd)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let html = fill1(&hk(lang, "cmd_nn_list"), &lines);
+        ctx.account.answer_html(ctx, html, false).await
     }
+}
+
+fn rich_row(buttons: &[(String, String)]) -> String {
+    crate::botapi::rich_button_row(buttons)
+}
+
+pub fn render_settings_menu(account: &AccountRuntime) -> String {
+    let lang = account.lang();
+    let no_nickname = account.no_nickname();
+    let grep = store_bool(account, "settings.grep", false);
+    let inlinelogs = store_bool(account, "settings.inlinelogs", true);
+    let suggest = store_bool(account, "settings.suggest_subscribe", true);
+    let mut html = hk(lang, "inline_settings");
+    html.push('\n');
+    html.push_str(&rich_row(&[
+        (
+            format!("{} NoNick", if no_nickname { "✅" } else { "🚫" }),
+            "g:menu:nonick".to_string(),
+        ),
+        (
+            format!("{} Grep", if grep { "✅" } else { "🚫" }),
+            "g:menu:grep".to_string(),
+        ),
+        (
+            format!("{} InlineLogs", if inlinelogs { "✅" } else { "🚫" }),
+            "g:menu:inlinelogs".to_string(),
+        ),
+    ]));
+    html.push('\n');
+    html.push_str(&rich_row(&[(
+        if suggest {
+            hk(lang, "suggest_subscribe")
+        } else {
+            hk(lang, "do_not_suggest_subscribe")
+        },
+        "g:menu:subscribe".to_string(),
+    )]));
+    html.push('\n');
+    html.push_str(&rich_row(&[(
+        hk(lang, "close_menu"),
+        "g:close".to_string(),
+    )]));
+    html
+}
+
+pub async fn handle_menu_callback(
+    account: &Arc<AccountRuntime>,
+    api: &Arc<BotApi>,
+    cb_id: &str,
+    sub: &str,
+    inline_message_id: Option<&str>,
+    chat_id: Option<i64>,
+    message_id: Option<i64>,
+) -> anyhow::Result<()> {
+    let lang = account.lang();
+    match sub {
+        "nonick" => {
+            let now = !account.no_nickname();
+            store_set_bool(account, "settings.no_nickname", now)?;
+            if now && account.prefix() == "." {
+                api.answer_callback(cb_id, &hk(lang, "nonick_warning"), true).await;
+            } else {
+                api.answer_callback(cb_id, &hk(lang, "setting_saved"), false).await;
+            }
+        }
+        "grep" => {
+            let now = !store_bool(account, "settings.grep", false);
+            store_set_bool(account, "settings.grep", now)?;
+            api.answer_callback(cb_id, &hk(lang, "setting_saved"), false).await;
+        }
+        "inlinelogs" => {
+            let now = !store_bool(account, "settings.inlinelogs", true);
+            store_set_bool(account, "settings.inlinelogs", now)?;
+            api.answer_callback(cb_id, &hk(lang, "setting_saved"), false).await;
+        }
+        "subscribe" => {
+            let now = !store_bool(account, "settings.suggest_subscribe", true);
+            store_set_bool(account, "settings.suggest_subscribe", now)?;
+            api.answer_callback(cb_id, &hk(lang, "setting_saved"), false).await;
+        }
+        _ => {
+            api.answer_callback(cb_id, "", false).await;
+            return Ok(());
+        }
+    }
+    let html = render_settings_menu(account);
+    crate::builtin::help::edit_panel(
+        api,
+        inline_message_id,
+        chat_id,
+        message_id,
+        &account.sanitize_html(html),
+    )
+    .await?;
+    Ok(())
 }

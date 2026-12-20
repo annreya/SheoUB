@@ -765,18 +765,8 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".calc 2+2*2",
-        "= 6",
-    )
-    .await;
-    run_command_step(
-        &account,
-        peer,
-        &mut rx,
-        &mut to_delete,
-        &mut report,
-        ".id",
-        "ID чата",
+        ".ubinfo",
+        "Что такое Userbot",
     )
     .await;
     run_command_step(
@@ -786,7 +776,7 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".info",
-        "Владелец",
+        "𝙾𝚠𝚗𝚎𝚛",
     )
     .await;
     run_command_step(
@@ -797,16 +787,6 @@ async fn cmd_selftest(
         &mut report,
         ".settings",
         "Настройки",
-    )
-    .await;
-    run_command_step(
-        &account,
-        peer,
-        &mut rx,
-        &mut to_delete,
-        &mut report,
-        ".modules",
-        "Модули",
     )
     .await;
     run_command_step(
@@ -865,7 +845,7 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".cfg settings view plain",
+        ".cfg settings rich_mode true",
         "сохранен",
     )
     .await;
@@ -895,7 +875,7 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".cfg settings view rich",
+        ".cfg settings rich_mode false",
         "сохранен",
     )
     .await;
@@ -953,8 +933,8 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".help calc",
-        "вычислить",
+        ".help test",
+        "Проверяет скорость отклика",
     )
     .await;
     run_command_step(
@@ -963,8 +943,8 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".lang en",
-        "Language changed",
+        ".setlang en",
+        "Language saved",
     )
     .await;
     run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, ".ping", "Отклик").await;
@@ -974,8 +954,8 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".lang ru",
-        "Язык интерфейса переключён",
+        ".setlang ru",
+        "Язык сохранён",
     )
     .await;
 

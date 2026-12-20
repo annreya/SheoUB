@@ -1,4 +1,4 @@
-//! Security: sudo list, additional owners, security groups (`sgroup`), temporary rules (`tsec`)
+﻿//! Security: sudo list, additional owners, security groups (`sgroup`), temporary rules (`tsec`)
 //! and inline query policy.
 
 use std::collections::HashMap;
@@ -28,56 +28,51 @@ impl Module for SecurityModule {
     }
 
     fn description_key(&self) -> &'static str {
-        "module.security.desc"
+        "hk.heroku_security._cls_doc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("sudo", "cmd.sudo.desc")
-                .permission(Permission::Owner)
-                .usage("[add|del] <id>"),
-            CommandDef::new("owneradd", "cmd.owneradd.desc")
+            CommandDef::new("owneradd", "hk.heroku_security._cmd_doc_owneradd")
                 .permission(Permission::Owner)
                 .usage("[-f] [-n] [-p префикс]... <@юзернейм|ID|ответ>"),
-            CommandDef::new("ownerrm", "cmd.ownerrm.desc")
-                .aliases(&["ownerdel"])
+            CommandDef::new("ownerrm", "hk.heroku_security._cmd_doc_ownerrm")
                 .permission(Permission::Owner)
                 .usage("<@юзернейм|ID|ответ>"),
-            CommandDef::new("ownerlist", "cmd.ownerlist.desc")
-                .aliases(&["owners"])
+            CommandDef::new("ownerlist", "hk.heroku_security._cmd_doc_ownerlist")
                 .permission(Permission::Owner),
-            CommandDef::new("newsgroup", "cmd.newsgroup.desc")
+            CommandDef::new("newsgroup", "hk.heroku_security._cmd_doc_newsgroup")
                 .permission(Permission::Owner)
                 .usage("<имя>"),
-            CommandDef::new("sgroups", "cmd.sgroups.desc").permission(Permission::Owner),
-            CommandDef::new("sgroup", "cmd.sgroup.desc")
+            CommandDef::new("sgroups", "hk.heroku_security._cmd_doc_sgroups").permission(Permission::Owner),
+            CommandDef::new("sgroup", "hk.heroku_security._cmd_doc_sgroup")
                 .permission(Permission::Owner)
                 .usage("<имя>"),
-            CommandDef::new("delsgroup", "cmd.delsgroup.desc")
+            CommandDef::new("delsgroup", "hk.heroku_security._cmd_doc_delsgroup")
                 .permission(Permission::Owner)
                 .usage("<имя>"),
-            CommandDef::new("sgroupadd", "cmd.sgroupadd.desc")
+            CommandDef::new("sgroupadd", "hk.heroku_security._cmd_doc_sgroupadd")
                 .permission(Permission::Owner)
                 .usage("<группа> <id|@username>"),
-            CommandDef::new("sgroupdel", "cmd.sgroupdel.desc")
+            CommandDef::new("sgroupdel", "hk.heroku_security._cmd_doc_sgroupdel")
                 .permission(Permission::Owner)
                 .usage("<группа> <id|@username>"),
-            CommandDef::new("tsec", "cmd.tsec.desc")
+            CommandDef::new("tsec", "hk.heroku_security._cmd_doc_tsec")
                 .permission(Permission::Owner)
                 .usage("[user|chat|sgroup …]"),
-            CommandDef::new("tsecrm", "cmd.tsecrm.desc")
+            CommandDef::new("tsecrm", "hk.heroku_security._cmd_doc_tsecrm")
                 .permission(Permission::Owner)
                 .usage("<user|chat|sgroup> …"),
-            CommandDef::new("tsecclr", "cmd.tsecclr.desc")
+            CommandDef::new("tsecclr", "hk.heroku_security._cmd_doc_tsecclr")
                 .permission(Permission::Owner)
                 .usage("<user|chat|sgroup> …"),
-            CommandDef::new("security", "cmd.security.desc")
+            CommandDef::new("security", "hk.heroku_security._cmd_doc_security")
                 .permission(Permission::Owner)
                 .usage("[команда]"),
-            CommandDef::new("querysec", "cmd.querysec.desc")
+            CommandDef::new("querysec", "hk.heroku_security._cmd_doc_querysec")
                 .permission(Permission::Owner)
                 .usage("[on|off]"),
-            CommandDef::new("inlinesec", "cmd.inlinesec.desc")
+            CommandDef::new("inlinesec", "hk.heroku_security._cmd_doc_inlinesec")
                 .permission(Permission::Owner)
                 .usage("[on|off]"),
         ]
@@ -85,7 +80,6 @@ impl Module for SecurityModule {
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
-            "sudo" => self.sudo(ctx).await,
             "owneradd" | "ownerrm" | "ownerlist" => self.manage_owners(ctx).await,
             "newsgroup" => self.new_sgroup(ctx).await,
             "sgroups" => self.list_sgroups(ctx).await,

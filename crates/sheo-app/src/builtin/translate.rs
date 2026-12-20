@@ -55,6 +55,36 @@ async fn google_translate(ctx: &CommandContext, to_lang: &str, text: &str) -> an
     Ok(out)
 }
 
+async fn telegram_translate(ctx: &CommandContext, to_lang: String, text: String) -> Option<String> {
+    let request = tl::functions::messages::TranslateText {
+        peer: Some(ctx.peer.into()),
+        id: None,
+        text: Some(vec![tl::enums::TextWithEntities::Entities(
+            tl::types::TextWithEntities {
+                text,
+                entities: Vec::new(),
+            },
+        )]),
+        to_lang,
+        tone: None,
+    };
+    match ctx.account.tg.client.invoke(&request).await {
+        Ok(tl::enums::messages::TranslatedText::TranslateResult(result)) => {
+            let mut translated = String::new();
+            for item in result.result {
+                match item {
+                    tl::enums::TextWithEntities::Entities(entry) => translated.push_str(&entry.text),
+                }
+            }
+            if translated.trim().is_empty() { None } else { Some(translated) }
+        }
+        Err(err) => {
+            tracing::debug!("telegram translate failed: {err}");
+            None
+        }
+    }
+}
+
 #[async_trait]
 impl Module for TranslateModule {
     fn name(&self) -> &'static str {
@@ -62,19 +92,18 @@ impl Module for TranslateModule {
     }
 
     fn description_key(&self) -> &'static str {
-        "module.translate.desc"
+        "hk.translate._cls_doc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("translate", "cmd.translate.desc")
-                .aliases(&["tr"])
-                .permission(Permission::Everyone)
-                .usage("[код языка] [текст]"),
+            CommandDef::new("tr", "hk.translate._cmd_doc_tr")
+                .permission(Permission::Everyone),
         ]
     }
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        if ctx.command != "tr" { return Ok(()); }
         let lang = ctx.lang;
         let args = ctx.args.trim();
         let default_lang = hk_translate(lang, "language");
@@ -120,50 +149,46 @@ impl Module for TranslateModule {
             text
         };
 
-        let request = tl::functions::messages::TranslateText {
-            peer: Some(ctx.peer.into()),
-            id: None,
-            text: Some(vec![tl::enums::TextWithEntities::Entities(
-                tl::types::TextWithEntities {
-                    text: text.clone(),
-                    entities: Vec::new(),
-                },
-            )]),
-            to_lang: to_lang.clone(),
-            tone: None,
-        };
-
-        let translated = match ctx.account.tg.client.invoke(&request).await {
-            Ok(tl::enums::messages::TranslatedText::TranslateResult(result)) => {
-                let mut translated = String::new();
-                for item in result.result {
-                    match item {
-                        tl::enums::TextWithEntities::Entities(entry) => {
-                            translated.push_str(&entry.text);
-                        }
-                    }
-                }
-                if translated.trim().is_empty() {
-                    None
-                } else {
-                    Some(translated)
-                }
-            }
-            Err(err) => {
-                tracing::debug!("telegram translate failed: {err}");
-                None
-            }
-        };
-        let translated = match translated {
-            Some(text) => text,
-            None => match google_translate(ctx, &to_lang, &text).await {
-                Ok(text) => text,
+        let provider = ctx
+            .account
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<String>("translate.provider"))
+            .unwrap_or_else(|| "telegram".to_string());
+        let only_text = ctx
+            .account
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<bool>("translate.only_text"))
+            .unwrap_or(false);
+        let translated = if provider == "google" {
+            match google_translate(ctx, &to_lang, &text).await {
+                Ok(value) => value,
                 Err(err) => {
                     tracing::warn!("google translate failed: {err}");
-                    return reply_html(ctx, &hk_translate(lang, "error")).await;
+                    match telegram_translate(ctx, to_lang.clone(), text.clone()).await {
+                        Some(value) => value,
+                        None => return reply_html(ctx, &hk_translate(lang, "error")).await,
+                    }
                 }
-            },
+            }
+        } else {
+            match telegram_translate(ctx, to_lang.clone(), text.clone()).await {
+                Some(value) => value,
+                None => match google_translate(ctx, &to_lang, &text).await {
+                    Ok(value) => value,
+                    Err(err) => {
+                        tracing::warn!("google translate failed: {err}");
+                        return reply_html(ctx, &hk_translate(lang, "error")).await;
+                    }
+                },
+            }
         };
+        if only_text {
+            return reply_html(ctx, &escape_html(&translated)).await;
+        }
         let html = hk_translate(lang, "translated_text")
             .replace("{tr_text}", &escape_html(&translated));
         reply_html(ctx, &html).await

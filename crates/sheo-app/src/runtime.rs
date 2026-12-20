@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use sheo_core::util::truncate;
+use sheo_core::util::{html_to_plain, truncate};
 use sheo_core::{AppPaths, Config, Lang, Store, ThemeConfig};
 use sheo_tl::{AccountClient, PeerRef, TlUser};
 use sheo_ui::Page;
@@ -676,6 +676,52 @@ impl AccountRuntime {
         self.tg
             .send_text(ctx.peer, fallback, reply_to, false)
             .await?;
+        Ok(())
+    }
+
+    /// Answers a command by editing the originating outgoing message in place when possible
+    /// (Heroku `utils.answer` semantics), otherwise sends a new message.
+    pub async fn answer_html(
+        &self,
+        ctx: &CommandContext,
+        html: String,
+        rich_envelope: bool,
+    ) -> anyhow::Result<()> {
+        let html = self.sanitize_html(html);
+        let fallback = self.sanitize_text(html_to_plain(&html));
+        if ctx.outgoing && ctx.message_id > 0 {
+            if rich_envelope && self.rich_view() {
+                if self
+                    .tg
+                    .edit_rich(ctx.peer, ctx.message_id, html.clone(), Some(fallback.clone()))
+                    .await
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+            if self.tg.edit_html(ctx.peer, ctx.message_id, html.clone()).await.is_ok() {
+                return Ok(());
+            }
+        }
+        if rich_envelope && self.rich_view() && self.bot_api().is_some() {
+            let (title, description) = html_title_description(&html, &fallback);
+            if crate::inline_panel::send_article(
+                self,
+                ctx.peer,
+                ctx.chat_id,
+                &title,
+                &description,
+                html.clone(),
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+        self.tg.send_html(ctx.peer, html, reply_to, false).await?;
         Ok(())
     }
 

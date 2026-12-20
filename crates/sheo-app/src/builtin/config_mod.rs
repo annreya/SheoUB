@@ -12,15 +12,14 @@ impl Module for ConfigModule {
     }
 
     fn description_key(&self) -> &'static str {
-        "module.config.desc"
+        "hk.heroku_config._cls_doc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("config", "cmd.config.desc")
-                .aliases(&["cfg", "fcfg", "configcmd"])
-                .permission(Permission::Owner)
-                .usage("[модуль] [параметр] [значение]"),
+            CommandDef::new("config", "hk.heroku_config._cls_doc")
+                .aliases(&["cfg", "fcfg"])
+                .permission(Permission::Owner),
         ]
     }
 

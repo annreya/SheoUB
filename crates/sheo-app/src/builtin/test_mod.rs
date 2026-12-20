@@ -1,4 +1,4 @@
-//! `.logs` and `.clearlogs` ported from the reference userbot's test module.
+﻿//! `.logs` and `.clearlogs` ported from the reference userbot's test module.
 
 use async_trait::async_trait;
 use sheo_core::util::{apply_template, escape_html, fill_placeholders, html_to_plain};
@@ -27,16 +27,17 @@ impl Module for TestModule {
     }
 
     fn description_key(&self) -> &'static str {
-        "module.test.desc"
+        "hk.test._cls_doc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("logs", "cmd.logs.desc")
+            CommandDef::new("ping", "hk.test._cmd_doc_ping").permission(Permission::Owner).usage(""),
+            CommandDef::new("logs", "hk.test._cmd_doc_logs")
                 .permission(Permission::Owner)
                 .usage("[уровень] [модуль ...] [-f]"),
-            CommandDef::new("clearlogs", "cmd.clearlogs.desc").permission(Permission::Owner),
-            CommandDef::new("suspend", "cmd.suspend.desc")
+            CommandDef::new("clearlogs", "hk.test._cmd_doc_clearlogs").permission(Permission::Owner),
+            CommandDef::new("suspend", "hk.test._cmd_doc_suspend")
                 .permission(Permission::Owner)
                 .usage("<секунды>"),
         ]
@@ -44,6 +45,7 @@ impl Module for TestModule {
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
+            "ping" => crate::builtin::ping::run(ctx).await,
             "logs" => self.logs(ctx).await,
             "clearlogs" => self.clear_logs(ctx).await,
             "suspend" => self.suspend(ctx).await,

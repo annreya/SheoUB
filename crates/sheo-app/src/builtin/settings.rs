@@ -1,4 +1,4 @@
-//! Account settings and the core management commands ported from the reference userbot:
+﻿//! Account settings and the core management commands ported from the reference userbot:
 //! prefixes, aliases, command/module toggles, blacklists, database cleanup, installation guide.
 
 use std::collections::{BTreeMap, HashMap};
@@ -25,59 +25,60 @@ impl Module for SettingsModule {
     }
 
     fn description_key(&self) -> &'static str {
-        "module.settings.desc"
+        "hk.settings._cls_doc"
     }
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("settings", "cmd.settings.desc").permission(Permission::Owner),
-            CommandDef::new("setprefix", "cmd.setprefix.desc")
+            CommandDef::new("setprefix", "hk.settings._cmd_doc_setprefix")
                 .permission(Permission::Owner)
                 .usage("<префикс>"),
-            CommandDef::new("setprefixes", "cmd.setprefixes.desc")
+            CommandDef::new("setprefixes", "hk.settings._cmd_doc_setprefixes")
                 .permission(Permission::Owner)
                 .usage("<префикс… | reset>"),
-            CommandDef::new("addalias", "cmd.addalias.desc")
+            CommandDef::new("addalias", "hk.settings._cmd_doc_addalias")
                 .permission(Permission::Owner)
                 .usage("<алиас> <команда> [аргументы]"),
-            CommandDef::new("delalias", "cmd.delalias.desc")
+            CommandDef::new("delalias", "hk.settings._cmd_doc_delalias")
                 .permission(Permission::Owner)
                 .usage("<алиас[,алиас…] | -c>"),
-            CommandDef::new("aliases", "cmd.aliases.desc").permission(Permission::Owner),
-            CommandDef::new("loadaliases", "cmd.loadaliases.desc")
+            CommandDef::new("aliases", "hk.settings._cmd_doc_aliases").permission(Permission::Owner),
+            CommandDef::new("loadaliases", "hk.settings._cmd_doc_loadaliases")
                 .aliases(&["la"])
                 .permission(Permission::Owner)
                 .usage("<файл.json>"),
-            CommandDef::new("aliasload", "cmd.aliasload.desc")
+            CommandDef::new("aliasload", "hk.settings._cmd_doc_aliasload")
                 .aliases(&["al"])
                 .permission(Permission::Owner),
-            CommandDef::new("togglecmd", "cmd.togglecmd.desc")
+            CommandDef::new("togglecmd", "hk.settings._cmd_doc_togglecmd")
                 .aliases(&["togglecmdcmd"])
                 .permission(Permission::Owner)
                 .usage("<команда>"),
-            CommandDef::new("clearmodule", "cmd.clearmodule.desc")
+            CommandDef::new("togglemod", "hk.settings._cmd_doc_togglemod")
                 .permission(Permission::Owner)
                 .usage("<модуль>"),
-            CommandDef::new("blacklist", "cmd.blacklist.desc")
+            CommandDef::new("clearmodule", "hk.settings._cmd_doc_clearmodule")
+                .permission(Permission::Owner)
+                .usage("<модуль>"),
+            CommandDef::new("blacklist", "hk.settings._cmd_doc_blacklist")
                 .permission(Permission::Owner)
                 .usage("[chat_id] [модуль]"),
-            CommandDef::new("unblacklist", "cmd.unblacklist.desc")
+            CommandDef::new("unblacklist", "hk.settings._cmd_doc_unblacklist")
                 .permission(Permission::Owner)
                 .usage("[chat_id] [модуль]"),
-            CommandDef::new("blacklistuser", "cmd.blacklistuser.desc")
+            CommandDef::new("blacklistuser", "hk.settings._cmd_doc_blacklistuser")
                 .permission(Permission::Owner)
                 .usage("[id|@username]"),
-            CommandDef::new("unblacklistuser", "cmd.unblacklistuser.desc")
+            CommandDef::new("unblacklistuser", "hk.settings._cmd_doc_unblacklistuser")
                 .permission(Permission::Owner)
                 .usage("[id|@username]"),
-            CommandDef::new("cleardb", "cmd.cleardb.desc").permission(Permission::Owner),
-            CommandDef::new("installation", "cmd.installation.desc").permission(Permission::Owner),
+            CommandDef::new("cleardb", "hk.settings._cmd_doc_cleardb").permission(Permission::Owner),
+            CommandDef::new("installation", "hk.settings._cmd_doc_installation").permission(Permission::Owner),
         ]
     }
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
-            "settings" => self.show(ctx).await,
             "setprefix" => self.set_prefix(ctx).await,
             "setprefixes" => self.set_prefixes(ctx).await,
             "addalias" => self.add_alias(ctx).await,
@@ -86,6 +87,7 @@ impl Module for SettingsModule {
             "loadaliases" => self.load_aliases(ctx).await,
             "aliasload" => self.alias_load(ctx).await,
             "togglecmd" => self.toggle_cmd(ctx).await,
+            "togglemod" => crate::builtin::loader::LoaderModule.toggle_plain(ctx).await,
             "clearmodule" => self.clear_module(ctx).await,
             "blacklist" => self.blacklist(ctx, true).await,
             "unblacklist" => self.blacklist(ctx, false).await,
@@ -99,12 +101,6 @@ impl Module for SettingsModule {
 }
 
 impl SettingsModule {
-    async fn show(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let html = crate::builtin::cfg::render_settings_menu(&ctx.account);
-        let fallback = html_to_plain(&ctx.account.sanitize_html(html.clone()));
-        crate::builtin::cfg::send_menu(&ctx.account, ctx, html, fallback).await
-    }
-
     #[allow(dead_code)]
     async fn set(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
@@ -585,17 +581,35 @@ impl SettingsModule {
                 .reply_tf(ctx, false, "settings.no_aliases", &[("prefix", &prefix)])
                 .await;
         }
-        let items: Vec<String> = map
+        let alias_emoji = ctx
+            .account
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<String>("settings.alias_emoji"))
+            .unwrap_or_else(|| "<tg-emoji emoji-id=4974259868996207180>▪️</tg-emoji>".to_string());
+        let lines = map
             .iter()
-            .map(|(alias, target)| format!("{alias} → {target}"))
-            .collect();
+            .map(|(alias, target)| {
+                format!(
+                    "{} <code>{}</code> &lt;- {}",
+                    alias_emoji,
+                    escape_html(alias),
+                    escape_html(target)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         let lang = ctx.lang;
-        let theme = ctx.account.theme();
-        let page = Page::new()
-            .h2(format!("{} {}", theme.icons.info, t(lang, "settings.aliases_title")))
-            .list(items)
-            .footer(tf(lang, "settings.footer", &[("prefix", &prefix)]));
-        ctx.reply_page(page).await
+        let header_key = "hk.settings.aliases";
+        let header = t(lang, header_key);
+        let header = if header == header_key {
+            t(lang, "settings.aliases_title")
+        } else {
+            header
+        };
+        let html = format!("{header}<blockquote expandable>{lines}</blockquote>");
+        ctx.account.answer_html(ctx, html, false).await
     }
 
     async fn load_aliases(&self, ctx: &CommandContext) -> anyhow::Result<()> {
