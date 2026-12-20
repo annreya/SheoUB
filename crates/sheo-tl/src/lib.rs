@@ -18,6 +18,9 @@ use tracing::{debug, info, warn};
 pub use grammers_client::client::PasswordToken;
 pub use grammers_client::client::LoginToken;
 
+pub mod html;
+pub use html::{parse_html, ParsedHtml};
+
 /// Minimal information about an arbitrary Telegram user (command target, reply sender, owner…).
 #[derive(Clone, Debug)]
 pub struct UserInfo {
@@ -299,6 +302,39 @@ impl AccountClient {
         Ok(sent)
     }
 
+    /// Sends a message with Telegram HTML formatting converted into text + entities.
+    pub async fn send_html(
+        &self,
+        peer: PeerRef,
+        html: String,
+        reply_to: Option<i32>,
+        silent: bool,
+    ) -> anyhow::Result<ChatMessage> {
+        let parsed = parse_html(&html);
+        let message = InputMessage::new()
+            .text(parsed.text)
+            .fmt_entities(parsed.entities)
+            .reply_to(reply_to)
+            .silent(silent);
+        let sent = self.client.send_message(peer, message).await?;
+        Ok(sent)
+    }
+
+    /// Edits a message into HTML-formatted text (entities are recalculated).
+    pub async fn edit_html(
+        &self,
+        peer: PeerRef,
+        message_id: i32,
+        html: String,
+    ) -> anyhow::Result<()> {
+        let parsed = parse_html(&html);
+        let message = InputMessage::new()
+            .text(parsed.text)
+            .fmt_entities(parsed.entities);
+        self.client.edit_message(peer, message_id, message).await?;
+        Ok(())
+    }
+
     /// Asks the inline bot for the result of `query` and sends it into `peer` as the user.
     ///
     /// The bot's rich article with its rich buttons then appears in `peer` itself (including
@@ -386,6 +422,49 @@ impl AccountClient {
         let message = InputMessage::new().text(text);
         self.client.edit_message(peer, message_id, message).await?;
         Ok(())
+    }
+
+    /// Clears the current draft in `peer`.
+    pub async fn clear_draft(&self, peer: PeerRef) -> anyhow::Result<()> {
+        self.save_draft_text(peer, "").await
+    }
+
+    /// Saves a text draft in `peer` (used by draft-command mode and tests).
+    pub async fn save_draft_text(&self, peer: PeerRef, text: &str) -> anyhow::Result<()> {
+        let request = tl::functions::messages::SaveDraft {
+            no_webpage: false,
+            invert_media: false,
+            reply_to: None,
+            peer: peer.into(),
+            message: text.to_string(),
+            entities: None,
+            media: None,
+            effect: None,
+            suggested_post: None,
+            rich_message: None,
+        };
+        self.client.invoke(&request).await?;
+        Ok(())
+    }
+
+    /// Clicks a bot callback button (raw callback data as sent by the button).
+    pub async fn click_bot_callback(
+        &self,
+        peer: PeerRef,
+        message_id: i32,
+        data: &[u8],
+    ) -> anyhow::Result<Option<String>> {
+        let request = tl::functions::messages::GetBotCallbackAnswer {
+            game: false,
+            peer: peer.into(),
+            msg_id: message_id,
+            data: Some(data.to_vec()),
+            password: None,
+        };
+        let answer: tl::enums::messages::BotCallbackAnswer = self.client.invoke(&request).await?;
+        match answer {
+            tl::enums::messages::BotCallbackAnswer::Answer(answer) => Ok(answer.message),
+        }
     }
 
     /// Deletes a message.
@@ -601,6 +680,41 @@ pub fn message_text(message: &ChatMessage) -> String {
         return rich_to_plain(rich);
     }
     String::new()
+}
+
+/// Returns `(label, raw_callback_data)` pairs of buttons embedded in a rich message.
+pub fn rich_callback_buttons(message: &ChatMessage) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    if let Some(tl::enums::RichMessage::Message(rich)) = message.rich_message() {
+        for block in &rich.blocks {
+            collect_rich_buttons(block, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_rich_buttons(block: &tl::enums::PageBlock, out: &mut Vec<(String, Vec<u8>)>) {
+    match block {
+        tl::enums::PageBlock::ButtonRow(row) => {
+            for button in &row.buttons {
+                let tl::enums::PageButton::Button(button) = button;
+                if let tl::enums::InlineButtonType::Callback(callback) = &button.r#type {
+                    out.push((text_of(&button.text), callback.data.clone()));
+                }
+            }
+        }
+        tl::enums::PageBlock::Details(details) => {
+            for child in &details.blocks {
+                collect_rich_buttons(child, out);
+            }
+        }
+        tl::enums::PageBlock::BlockquoteBlocks(quote) => {
+            for child in &quote.blocks {
+                collect_rich_buttons(child, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn rich_to_plain(rich: &tl::enums::RichMessage) -> String {

@@ -2,9 +2,10 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use grammers_client::update::Update;
+use grammers_tl_types as tl;
 use sheo_core::util::{layout_translate, match_prefix};
 use sheo_core::{AppPaths, Config, Lang, Store, tf};
-use sheo_tl::{AccountClient, message_text};
+use sheo_tl::{AccountClient, PeerId, PeerRef, message_text};
 use tracing::{error, info, warn};
 
 use crate::registry::{CommandContext, Registry};
@@ -102,6 +103,12 @@ pub async fn handle_update(account: &Arc<AccountRuntime>, update: Update) -> any
             }
             handle_new_message(account, &message).await
         }
+        Update::Raw(raw) => {
+            if let tl::enums::Update::DraftMessage(update) = raw.raw {
+                handle_draft_message(account, update).await?;
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -149,6 +156,30 @@ async fn handle_new_message(
     } else {
         sheo_tl::sender_user_id(message).unwrap_or(owner_id)
     };
+    // A pending value input from `.cfg` consumes the next plain outgoing message in the chat.
+    if outgoing && sender_for_prefix == owner_id && account.has_pending_input(chat) {
+        let prefixes_owner = account.prefixes_for(owner_id);
+        let trimmed = original_text.trim_start();
+        let looks_like_command = prefixes_owner
+            .iter()
+            .filter(|prefix| !prefix.is_empty())
+            .any(|prefix| trimmed.starts_with(prefix.as_str()));
+        if !looks_like_command {
+            if let Some(peer) = message.peer_ref().await.ok().flatten() {
+                if crate::builtin::cfg::consume_pending_input(
+                    account,
+                    chat,
+                    peer,
+                    message.id(),
+                    &original_text,
+                )
+                .await
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
     let prefixes = account.prefixes_for(sender_for_prefix);
     let Some((matched_prefix, switched_layout)) = match_prefix(&original_text, &prefixes) else {
         tracing::debug!("no prefix match for message text {original_text:?}");
@@ -156,8 +187,9 @@ async fn handle_new_message(
     };
     tracing::debug!("prefix matched: {matched_prefix:?} layout_switched={switched_layout}");
 
-    // "Answered and forgot": a command message id is processed at most once, ever.
-    if account.is_duplicate_message(chat, message.id()) {
+    // "Answered and forgot": the same (message id, text) pair is processed at most once.
+    // A different hash is stored for edited text, so editing a message into a command works.
+    if account.is_duplicate_message(chat, message.id(), &original_text) {
         tracing::debug!("skip duplicate message id={} chat={chat}", message.id());
         return Ok(());
     }
@@ -182,7 +214,6 @@ async fn handle_new_message(
             if !candidate.is_empty() && account.registry.find(&candidate).is_some() {
                 let new_text = original_text[matched_prefix.len()..].to_string();
                 if let Some(peer) = message.peer_ref().await.ok().flatten() {
-                    let chat = sheo_tl::chat_id(&message.peer_id()).unwrap_or_default();
                     account.mark_ignored_edit(chat, message.id());
                     if let Err(err) = account.tg.edit_text(peer, message.id(), new_text).await {
                         warn!("double-prefix escape edit failed: {err}");
@@ -192,6 +223,196 @@ async fn handle_new_message(
             }
         }
     }
+
+    // Ignore messages from bots (BotFather dialogs etc. must not trigger user commands).
+    let sender_id = if outgoing {
+        owner_id
+    } else {
+        match sheo_tl::sender_user_id(message) {
+            Some(id) => id,
+            None => return Ok(()),
+        }
+    };
+    if let Some(sender) = message.sender() {
+        if let grammers_client::peer::Peer::User(user) = sender {
+            if user.is_bot() && sender_id != owner_id {
+                return Ok(());
+            }
+        }
+    }
+
+    let Some(peer) = message.peer_ref().await.ok().flatten() else {
+        warn!("cannot resolve peer ref for message {}", message.id());
+        return Ok(());
+    };
+
+    execute_prefixed_command(
+        account,
+        CmdInput {
+            original_text,
+            matched_prefix,
+            switched_layout,
+            outgoing,
+            sender_id,
+            chat,
+            peer,
+            message_id: message.id(),
+            reply_to: sheo_tl::reply_to_message_id(message),
+        },
+    )
+    .await
+}
+
+/// Handles `updateDraftMessage`: `.command ..` in a draft executes without sending it.
+async fn handle_draft_message(
+    account: &Arc<AccountRuntime>,
+    update: tl::types::UpdateDraftMessage,
+) -> anyhow::Result<()> {
+    let tl::enums::DraftMessage::Message(draft) = update.draft else {
+        return Ok(());
+    };
+    let Some(peer_id) = tl_peer_to_peer_id(&update.peer) else {
+        return Ok(());
+    };
+    handle_draft_text(account, peer_id, &draft.message).await
+}
+
+/// Executes a command text read from a draft (`peer_id` + draft text).
+pub async fn handle_draft_text(
+    account: &Arc<AccountRuntime>,
+    peer_id: PeerId,
+    draft_text: &str,
+) -> anyhow::Result<()> {
+    let text = draft_text.trim().to_string();
+    if text.is_empty() {
+        return Ok(());
+    }
+    // Draft execution is available only to the logged-in owner session (updates of drafts
+    // only ever arrive for the account's own session; added owners use their own prefixes).
+    let chat = sheo_tl::chat_id(&peer_id).unwrap_or_default();
+    if account.blacklist_chats().contains(&chat) {
+        return Ok(());
+    }
+    let prefixes = account.prefixes_for(account.id);
+    let Some(command_text) = parse_draft_command(&text, &prefixes) else {
+        return Ok(());
+    };
+    let (matched_prefix, switched_layout) = match match_prefix(&command_text, &prefixes) {
+        Some(value) => value,
+        None => return Ok(()),
+    };
+    if !account.mark_draft_executed(chat, &command_text) {
+        return Ok(());
+    }
+    let Some(peer) = resolve_peer_ref(account, peer_id).await else {
+        warn!("draft command: cannot resolve peer for chat {chat}");
+        return Ok(());
+    };
+    let _ = account.tg.clear_draft(peer).await;
+    tracing::debug!("draft command accepted: {command_text:?}");
+    execute_prefixed_command(
+        account,
+        CmdInput {
+            original_text: command_text,
+            matched_prefix,
+            switched_layout,
+            outgoing: true,
+            sender_id: account.id,
+            chat,
+            peer,
+            message_id: 0,
+            reply_to: None,
+        },
+    )
+    .await
+}
+
+/// Extracts the command text from a draft ending with a doubled active prefix
+/// (for example `.ping ..` or `&ping &&`).
+pub fn parse_draft_command(text: &str, prefixes: &[String]) -> Option<String> {
+    let trimmed = text.trim_end();
+    let mut best: Option<&String> = None;
+    for prefix in prefixes {
+        if prefix.is_empty() {
+            continue;
+        }
+        let doubled = format!("{prefix}{prefix}");
+        if trimmed.ends_with(&doubled) {
+            if best
+                .map(|current| prefix.chars().count() > current.chars().count())
+                .unwrap_or(true)
+            {
+                best = Some(prefix);
+            }
+        }
+    }
+    let prefix = best?;
+    let suffix_len = prefix.len() * 2;
+    if trimmed.len() < suffix_len {
+        return None;
+    }
+    let command = trimmed[..trimmed.len() - suffix_len].trim_end().to_string();
+    if command.is_empty() {
+        return None;
+    }
+    let (matched, _) = match_prefix(&command, prefixes)?;
+    if command.len() <= matched.len() {
+        return None;
+    }
+    Some(command)
+}
+
+fn tl_peer_to_peer_id(peer: &tl::enums::Peer) -> Option<PeerId> {
+    match peer {
+        tl::enums::Peer::User(value) => PeerId::user(value.user_id),
+        tl::enums::Peer::Chat(value) => PeerId::chat(value.chat_id),
+        tl::enums::Peer::Channel(value) => PeerId::channel(value.channel_id),
+    }
+}
+
+async fn resolve_peer_ref(account: &AccountRuntime, peer_id: PeerId) -> Option<PeerRef> {
+    use grammers_session::Session as _;
+    if let Ok(Some(peer)) = account.tg.session.peer_ref(peer_id).await {
+        return Some(peer);
+    }
+    if peer_id.bare_id() == Some(account.id) {
+        if let Ok(peer) = account.tg.self_peer().await {
+            return Some(peer);
+        }
+    }
+    peer_id
+        .bare_id()
+        .map(|_| peer_id.to_ambient_ref())
+}
+
+struct CmdInput {
+    original_text: String,
+    matched_prefix: String,
+    switched_layout: bool,
+    outgoing: bool,
+    sender_id: i64,
+    chat: i64,
+    peer: PeerRef,
+    message_id: i32,
+    reply_to: Option<i32>,
+}
+
+async fn execute_prefixed_command(
+    account: &Arc<AccountRuntime>,
+    input: CmdInput,
+) -> anyhow::Result<()> {
+    let CmdInput {
+        original_text,
+        matched_prefix,
+        switched_layout,
+        outgoing,
+        sender_id,
+        chat,
+        peer,
+        message_id,
+        reply_to,
+    } = input;
+    let owner_id = account.id;
 
     // If the prefix was typed on the wrong keyboard layout, translate the whole message.
     let working: String = if switched_layout {
@@ -255,11 +476,12 @@ async fn handle_new_message(
         // Not a built-in command: try Heroku (Python) modules.
         return run_heroku_command(
             account,
-            message,
+            peer,
+            reply_to,
+            message_id,
             &lookup_name,
             &args,
-            outgoing,
-            owner_id,
+            sender_id,
             chat,
             &original_text,
         )
@@ -289,25 +511,6 @@ async fn handle_new_message(
     {
         tracing::debug!("module {module_name} is blacklisted in chat {chat}");
         return Ok(());
-    }
-
-    // The owner is the logged-in account itself. Outgoing messages always belong to the owner.
-    let sender_id = if outgoing {
-        owner_id
-    } else {
-        match sheo_tl::sender_user_id(message) {
-            Some(id) => id,
-            None => return Ok(()),
-        }
-    };
-
-    // Ignore messages from bots (BotFather dialogs etc. must not trigger user commands).
-    if let Some(sender) = message.sender() {
-        if let grammers_client::peer::Peer::User(user) = sender {
-            if user.is_bot() && sender_id != owner_id {
-                return Ok(());
-            }
-        }
     }
 
     // Temporary security rules (`tsec`) can forbid commands for a user, a chat or a group.
@@ -348,11 +551,6 @@ async fn handle_new_message(
         return Ok(());
     }
 
-    let Some(peer) = message.peer_ref().await.ok().flatten() else {
-        warn!("cannot resolve peer ref for message {}", message.id());
-        return Ok(());
-    };
-
     let ctx = CommandContext {
         account: Arc::clone(account),
         registry: Arc::clone(&account.registry),
@@ -362,10 +560,11 @@ async fn handle_new_message(
         raw_text: original_text,
         peer,
         chat_id: chat,
-        message_id: message.id(),
-        reply_to: sheo_tl::reply_to_message_id(message),
+        message_id,
+        reply_to,
         sender_id,
         is_private: chat > 0,
+        outgoing,
         lang: account.lang(),
     };
 
@@ -390,11 +589,12 @@ async fn handle_new_message(
 #[allow(clippy::too_many_arguments)]
 async fn run_heroku_command(
     account: &Arc<AccountRuntime>,
-    message: &grammers_client::update::Message,
+    peer: PeerRef,
+    reply_to: Option<i32>,
+    message_id: i32,
     invoked: &str,
     args: &str,
-    outgoing: bool,
-    owner_id: i64,
+    sender_id: i64,
     chat: i64,
     original_text: &str,
 ) -> anyhow::Result<()> {
@@ -402,14 +602,8 @@ async fn run_heroku_command(
         tracing::debug!("unknown command: {invoked:?}");
         return Ok(());
     };
-    let sender_id = if outgoing {
-        owner_id
-    } else {
-        match sheo_tl::sender_user_id(message) {
-            Some(id) => id,
-            None => return Ok(()),
-        }
-    };
+    let owner_id = account.id;
+    let outgoing = sender_id == owner_id;
     // Heroku modules are owner-only by default (same default security mask as the reference).
     if sender_id != owner_id && !account.owners_list().contains(&sender_id) {
         tracing::debug!("Heroku command {invoked} denied for sender {sender_id}");
@@ -439,23 +633,19 @@ async fn run_heroku_command(
             return Ok(());
         }
     }
-    let Some(peer) = message.peer_ref().await.ok().flatten() else {
-        return Ok(());
-    };
     let prefix = account.prefix_for(sender_id);
     let event = crate::heroku_mods::HerokuEvent {
         peer,
         invoked: invoked.to_string(),
         args_raw: args.to_string(),
         chat_id: chat,
-        message_id: message.id(),
+        message_id,
         sender_id,
         is_private: chat > 0,
-        reply_to: sheo_tl::reply_to_message_id(message),
+        reply_to,
         prefix,
     };
     let task_account = std::sync::Arc::clone(account);
-    let message_id = message.id();
     tokio::spawn(async move {
         if let Err(err) = crate::heroku_mods::execute(&task_account, &module, &event).await {
             warn!("Heroku module {} failed: {err:#}", module.name);
@@ -470,9 +660,10 @@ async fn run_heroku_command(
                     &[("error", &err.to_string())]
                 )
             ));
+            let target_reply = reply_to.or(if message_id > 0 { Some(message_id) } else { None });
             let _ = task_account
                 .tg
-                .send_text(peer, text, Some(message_id), false)
+                .send_text(peer, text, target_reply, false)
                 .await;
         }
     });
@@ -486,4 +677,28 @@ fn mentioned_account(text: &str, account: &AccountRuntime) -> bool {
         .usernames()
         .iter()
         .any(|name| lower.contains(&format!("@{name}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_draft_command;
+
+    #[test]
+    fn parses_draft_commands_with_double_prefix() {
+        let prefixes = vec![".".to_string()];
+        assert_eq!(parse_draft_command(".ping ..", &prefixes).as_deref(), Some(".ping"));
+        assert_eq!(parse_draft_command(".ping..", &prefixes).as_deref(), Some(".ping"));
+        assert_eq!(parse_draft_command(".echo hi ..", &prefixes).as_deref(), Some(".echo hi"));
+        assert_eq!(parse_draft_command("ping ..", &prefixes), None);
+        assert_eq!(parse_draft_command(".ping", &prefixes), None);
+        assert_eq!(parse_draft_command("..", &prefixes), None);
+    }
+
+    #[test]
+    fn parses_draft_commands_with_custom_prefix() {
+        let prefixes = vec!["&".to_string(), "!".to_string()];
+        assert_eq!(parse_draft_command("&ping &&", &prefixes).as_deref(), Some("&ping"));
+        assert_eq!(parse_draft_command("!help !!", &prefixes).as_deref(), Some("!help"));
+        assert_eq!(parse_draft_command("&ping !!", &prefixes).as_deref(), Some("&ping"));
+    }
 }

@@ -532,7 +532,7 @@ fn decode_rich_callback(raw: &str) -> String {
     ] {
         if let Ok(bytes) = engine.decode(raw) {
             if let Ok(text) = String::from_utf8(bytes) {
-                if text.starts_with("h:") || text.starts_with("c:") || text.starts_with('/') {
+                if text.starts_with("h:") || text.starts_with("c:") || text.starts_with("g:") || text.starts_with("a:") || text.starts_with('/') {
                     return text;
                 }
             }
@@ -569,7 +569,7 @@ pub async fn handle_inline_query(
 
 /// Edits the panel message: inline messages use `inline_message_id`, direct bot messages use
 /// `chat_id` + `message_id`.
-async fn edit_panel(
+pub(crate) async fn edit_panel(
     api: &BotApi,
     inline_message_id: Option<&str>,
     chat_id: Option<i64>,
@@ -619,6 +619,36 @@ pub async fn handle_callback(
     // Confirmation / prompt callbacks (`c:<token>:<action>`).
     if data.starts_with("c:") {
         crate::builtin::security::handle_callback(
+            account,
+            api,
+            &cb_id,
+            &data,
+            inline_message_id.as_deref(),
+            chat_id,
+            message_id,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    // AI module guard prompts (`a:...`).
+    if data.starts_with("a:") {
+        crate::builtin::ai::handle_callback(
+            account,
+            api,
+            &cb_id,
+            &data,
+            inline_message_id.as_deref(),
+            chat_id,
+            message_id,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    // Configurator / settings menus (`g:...`).
+    if data.starts_with("g:") {
+        crate::builtin::cfg::handle_callback(
             account,
             api,
             &cb_id,

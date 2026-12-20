@@ -653,3 +653,9 @@ desc = "clear logs"
 [cmd.suspend]
 desc = "freeze the bot for the given number of seconds"
 
+[module.ai]
+desc = "built-in AI: requests, module security review and error fixing"
+
+[cmd.ai]
+desc = "ask the built-in AI a question"
+

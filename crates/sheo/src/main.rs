@@ -1,4 +1,4 @@
-use std::io::Write;
+﻿use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -635,7 +635,7 @@ async fn run_command_step(
             // Messages in Saved Messages may come back with `out=false`, so match by
             // text and make sure it is not the command message itself.
             match wait_match(rx, Duration::from_secs(timeout_secs), |msg| {
-                msg.id != sent.id() && msg.text.contains(expect)
+                (msg.id != sent.id() || msg.edited) && msg.text.contains(expect)
             })
             .await
             {
@@ -758,7 +758,7 @@ async fn cmd_selftest(
     // Small warm-up so the update stream is established.
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, ".ping", "Pong").await;
+    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, ".ping", "Отклик").await;
     run_command_step(
         &account,
         peer,
@@ -786,7 +786,7 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".info",
-        "SheoUB",
+        "Владелец",
     )
     .await;
     run_command_step(
@@ -865,8 +865,8 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".set view plain",
-        "Сохранено",
+        ".cfg settings view plain",
+        "сохранен",
     )
     .await;
     run_command_step(
@@ -876,7 +876,7 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".ping",
-        "Pong",
+        "Отклик",
     )
     .await;
     run_command_step(
@@ -895,8 +895,8 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".set view rich",
-        "Сохранено",
+        ".cfg settings view rich",
+        "сохранен",
     )
     .await;
     {
@@ -967,7 +967,7 @@ async fn cmd_selftest(
         "Language changed",
     )
     .await;
-    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, ".ping", "Uptime").await;
+    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, ".ping", "Отклик").await;
     run_command_step(
         &account,
         peer,
@@ -980,7 +980,7 @@ async fn cmd_selftest(
     .await;
 
     // Layout-agnostic prefix: ".ping" typed on the Russian layout ("юзштп") is understood.
-    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, "юзштп", "Pong").await;
+    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, "юзштп", "Отклик").await;
 
     // Double-prefix escape: "..ping" is edited to ".ping" and must not run.
     {
@@ -1004,7 +1004,7 @@ async fn cmd_selftest(
                     let stray = tokio::time::timeout(Duration::from_millis(2500), async {
                         loop {
                             match rx.recv().await {
-                                Some(message) if message.text.contains("Pong") => return true,
+                                Some(message) if message.text.contains("Отклик") => return true,
                                 Some(_) => continue,
                                 None => return false,
                             }

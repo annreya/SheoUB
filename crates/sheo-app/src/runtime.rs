@@ -65,6 +65,10 @@ pub struct AccountRuntime {
     panel_peers: Mutex<HashMap<i64, PeerRef>>,
     /// Pending callback payloads keyed by a random token (confirmation forms etc.).
     pending_callbacks: Mutex<HashMap<String, serde_json::Value>>,
+    /// Last draft text executed per chat (draft updates repeat while typing).
+    executed_drafts: Mutex<HashMap<i64, String>>,
+    /// Pending config values waiting for the next plain message in a chat.
+    pending_inputs: Mutex<HashMap<i64, serde_json::Value>>,
 }
 
 impl AccountRuntime {
@@ -96,7 +100,42 @@ impl AccountRuntime {
             pending_inline: Mutex::new(HashMap::new()),
             panel_peers: Mutex::new(HashMap::new()),
             pending_callbacks: Mutex::new(HashMap::new()),
+            executed_drafts: Mutex::new(HashMap::new()),
+            pending_inputs: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Registers a pending config-value input for `chat_id`.
+    pub fn set_pending_input(&self, chat_id: i64, payload: serde_json::Value) {
+        if let Ok(mut map) = self.pending_inputs.lock() {
+            if map.len() >= 256 {
+                map.clear();
+            }
+            map.insert(chat_id, payload);
+        }
+    }
+
+    pub fn has_pending_input(&self, chat_id: i64) -> bool {
+        self.pending_inputs.lock().map(|map| map.contains_key(&chat_id)).unwrap_or(false)
+    }
+
+    pub fn take_pending_input(&self, chat_id: i64) -> Option<serde_json::Value> {
+        self.pending_inputs.lock().ok()?.remove(&chat_id)
+    }
+
+    /// Marks a draft command text as executed; returns `true` when it is new for this chat.
+    pub fn mark_draft_executed(&self, chat_id: i64, text: &str) -> bool {
+        let Ok(mut map) = self.executed_drafts.lock() else {
+            return true;
+        };
+        if map.get(&chat_id).map(|value| value == text).unwrap_or(false) {
+            return false;
+        }
+        if map.len() >= 256 {
+            map.clear();
+        }
+        map.insert(chat_id, text.to_string());
+        true
     }
 
     /// Stores a callback payload under a random token (confirmation buttons, prompts).
@@ -153,8 +192,11 @@ impl AccountRuntime {
     ///
     /// Answered messages are remembered in the account store (ring buffer of the last 4000
     /// ids), so even an update replay cannot trigger the same command twice.
-    pub fn is_duplicate_message(&self, chat_id: i64, message_id: i32) -> bool {
-        let marker = format!("{chat_id}:{message_id}");
+    pub fn is_duplicate_message(&self, chat_id: i64, message_id: i32, text: &str) -> bool {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        let marker = format!("{chat_id}:{message_id}:{:x}", hasher.finish());
         let Ok(mut store) = self.store.lock() else {
             return false;
         };
@@ -596,7 +638,8 @@ impl AccountRuntime {
     }
 
     pub async fn reply_page(&self, ctx: &CommandContext, page: Page) -> anyhow::Result<()> {
-        self.send_page(ctx.peer, ctx.chat_id, &page, Some(ctx.message_id)).await
+        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+        self.send_page(ctx.peer, ctx.chat_id, &page, reply_to).await
     }
 
     pub async fn reply_text(&self, ctx: &CommandContext, text: String) -> anyhow::Result<()> {
@@ -605,7 +648,8 @@ impl AccountRuntime {
             tokio::time::sleep(delay).await;
         }
         let text = self.sanitize_text(text);
-        self.tg.send_text(ctx.peer, text, Some(ctx.message_id), false).await?;
+        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+        self.tg.send_text(ctx.peer, text, reply_to, false).await?;
         Ok(())
     }
 
@@ -628,8 +672,9 @@ impl AccountRuntime {
                 return Ok(());
             }
         }
+        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
         self.tg
-            .send_text(ctx.peer, fallback, Some(ctx.message_id), false)
+            .send_text(ctx.peer, fallback, reply_to, false)
             .await?;
         Ok(())
     }

@@ -643,6 +643,61 @@ pub enum ImportCheck {
     Failed(String),
 }
 
+/// Compiles a Python module (without executing it) through the host compiler.
+/// Returns the compiler error when the syntax is invalid or Python/compiler is missing.
+pub async fn compile_source(account: &AccountRuntime, source: &str, file_name: &str) -> Result<(), String> {
+    let Some(python) = find_python() else {
+        return Err("Python/компилятор не найден".to_string());
+    };
+    let host = ensure_runtime(&account.paths.root).map_err(|err| err.to_string())?;
+    let payload = json!({
+        "mode": "compile_source",
+        "source": source,
+        "file_name": file_name,
+    });
+    let mut child = tokio::process::Command::new(python)
+        .arg(&host)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(format!("{payload}\n").as_bytes()).await;
+        let _ = stdin.flush().await;
+    }
+    let output = match tokio::time::timeout(Duration::from_secs(40), child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(err)) => return Err(err.to_string()),
+        Err(_) => return Err("компилятор не ответил вовремя".to_string()),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut parsed: Option<Value> = None;
+    for line in stdout.lines().rev() {
+        if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
+            if value.is_object() {
+                parsed = Some(value);
+                break;
+            }
+        }
+    }
+    let Some(value) = parsed else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = truncate(stderr.trim(), 300);
+        return Err(if detail.is_empty() {
+            "компилятор не вернул результат".to_string()
+        } else {
+            detail.to_string()
+        });
+    };
+    if let Some(err) = value.get("error").and_then(Value::as_str) {
+        if !err.is_empty() {
+            return Err(err.to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Imports the module once through the host to catch missing Python libraries.
 pub async fn check_import(account: &AccountRuntime, module: &HModule) -> ImportCheck {
     let Some(python) = find_python() else {

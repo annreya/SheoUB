@@ -223,8 +223,23 @@ def main():
 
     utils.set_context(utils._Ctx(data))
 
+    if mode == "compile_source":
+        source = data.get("source") or ""
+        file_name = data.get("file_name") or "module.py"
+        try:
+            compile(source, file_name, "exec")
+            emit({"type": "final", "error": None, "db": {}})
+        except SyntaxError as exc:
+            detail = f"SyntaxError: {exc.msg} (line {exc.lineno}, column {exc.offset})"
+            emit({"type": "final", "error": detail, "syntax_error": True, "db": {}})
+        except Exception as exc:
+            emit({"type": "final", "error": format_exception(exc), "db": {}})
+        return
+
     if mode == "import_check":
         try:
+            with open(module_file, "r", encoding="utf-8") as f:
+                compile(f.read(), module_file, "exec")
             module = load_module(module_file)
             if find_class(module, wanted) is None:
                 emit({"type": "final", "error": "module class was not found", "missing": "", "db": {}})

@@ -170,6 +170,20 @@ pub fn random_id() -> i64 {
     rand::random::<i64>() & i64::MAX
 }
 
+/// Formats uptime the way the reference userbot does (`1 day(s), 2:03:04` or `2:03:04`).
+pub fn heroku_uptime(total_secs: u64) -> String {
+    let days = total_secs / 86_400;
+    let remainder = total_secs % 86_400;
+    let hours = remainder / 3_600;
+    let minutes = (remainder % 3_600) / 60;
+    let seconds = remainder % 60;
+    if days > 0 {
+        format!("{days} day(s), {hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    }
+}
+
 /// Formats seconds into `1d 2h 3m 4s`, skipping zero units.
 pub fn format_duration(total_secs: u64) -> String {
     let mut secs = total_secs;

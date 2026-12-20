@@ -1,4 +1,4 @@
-use std::path::Path;
+﻿use std::path::Path;
 
 use async_trait::async_trait;
 use sheo_core::util::{apply_template, escape_html, fill_placeholders, html_to_plain};
@@ -242,7 +242,7 @@ impl LoaderModule {
         let dir = heroku_mods::modules_dir(&ctx.account.paths.root);
         std::fs::create_dir_all(&dir)?;
         let target = dir.join(&file_name);
-        let Some(meta) = heroku_mods::parse_module(&source, &target) else {
+        let Some(_meta) = heroku_mods::parse_module(&source, &target) else {
             tracing::warn!(
                 "loadmod: parse failed for {file_name:?}, source head={:?}",
                 source.chars().take(80).collect::<String>()
@@ -250,60 +250,33 @@ impl LoaderModule {
             let html = apply_template(&hk_loader(lang, "load_failed"), &[("prefix", &prefix)]);
             return reply_html(ctx, &html).await;
         };
-        sheo_core::util::atomic_write(&target, source.as_bytes())?;
 
-        let mut installed: Vec<String> = Vec::new();
-        if !meta.requires.is_empty() {
-            if let Err(err) = heroku_mods::install_requirements(&meta.requires).await {
-                tracing::warn!("loadmod: requirements for {} failed: {err}", meta.stem);
-                let packages = meta.requires.iter().map(|item| escape_html(item)).collect::<Vec<_>>().join(", ");
-                let html = fill_placeholders(&hk_loader(lang, "requirements_failed"), &[&packages]);
-                return reply_html(ctx, &html).await;
-            }
-            installed.extend(meta.requires.iter().cloned());
+        // Module compiler: verify syntax before anything is written or imported.
+        if let Err(error) = heroku_mods::compile_source(&ctx.account, &source, &file_name).await {
+            tracing::warn!("loadmod: compile failed for {file_name}: {error}");
+            return crate::builtin::ai::handle_compile_error(ctx, &source, &file_name, &error).await;
         }
-        let mut last_error = String::new();
-        for _ in 0..6 {
-            match heroku_mods::check_import(&ctx.account, &meta).await {
-                heroku_mods::ImportCheck::Ok => {
-                    last_error.clear();
-                    break;
-                }
-                heroku_mods::ImportCheck::Missing(name) => {
-                    let Some(package) = heroku_mods::pip_package_for_import(&name) else {
-                        last_error = format!("missing import: {name}");
-                        break;
-                    };
-                    tracing::info!("loadmod: installing missing library {package} for {}", meta.stem);
-                    if let Err(err) = heroku_mods::install_requirements(&[package.clone()]).await {
-                        tracing::warn!("loadmod: dependency {package} failed: {err}");
-                        let html = fill_placeholders(&hk_loader(lang, "requirements_failed"), &[&escape_html(&package)]);
-                        return reply_html(ctx, &html).await;
-                    }
-                    if !installed.iter().any(|item| item.eq_ignore_ascii_case(&package)) {
-                        installed.push(package);
-                    }
-                }
-                heroku_mods::ImportCheck::Failed(err) => {
-                    last_error = err;
-                    break;
-                }
-            }
-        }
-        if !last_error.is_empty() {
-            tracing::warn!("loadmod: import check failed for {}: {last_error}", meta.stem);
-            let html = apply_template(&hk_loader(lang, "load_failed"), &[("prefix", &prefix)]);
-            return reply_html(ctx, &html).await;
+        // Built-in AI guard: malicious-code check and static errors review.
+        if crate::builtin::ai::review_module_direct(ctx, &source, &file_name).await? {
+            return Ok(());
         }
 
-        let html = render_loaded_html(lang, &prefix, &meta, &installed);
-        let title = format!("Модуль {} загружен", meta.name);
-        let description = if meta.description.is_empty() {
-            format!("{} · {}", meta.class_name, file_name)
-        } else {
-            meta.description.clone()
-        };
-        send_module_panel(ctx, &title, &description, html).await
+        match install_module_source(&ctx.account, &source, &file_name).await {
+            Ok((meta, installed)) => {
+                let html = render_loaded_html(lang, &prefix, &meta, &installed);
+                let title = format!("Модуль {} загружен", meta.name);
+                let description = if meta.description.is_empty() {
+                    format!("{} · {}", meta.class_name, file_name)
+                } else {
+                    meta.description.clone()
+                };
+                send_module_panel(ctx, &title, &description, html).await
+            }
+            Err(error) => {
+                tracing::warn!("loadmod: install failed for {file_name}: {error}");
+                crate::builtin::ai::handle_install_error(ctx, &source, &file_name, &error).await
+            }
+        }
     }
 
     async fn unload_mod(&self, ctx: &CommandContext) -> anyhow::Result<()> {
@@ -465,6 +438,62 @@ impl LoaderModule {
 
 }
 
+/// Writes the module file, installs dependencies and verifies imports.
+pub(crate) async fn install_module_source(
+    account: &AccountRuntime,
+    source: &str,
+    file_name: &str,
+) -> Result<(HModule, Vec<String>), String> {
+    let dir = heroku_mods::modules_dir(&account.paths.root);
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let target = dir.join(file_name);
+    let Some(meta) = heroku_mods::parse_module(source, &target) else {
+        return Err("Не удалось распознать модуль: не найден класс loader.Module или команды".to_string());
+    };
+    sheo_core::util::atomic_write(&target, source.as_bytes()).map_err(|err| err.to_string())?;
+    let mut installed: Vec<String> = Vec::new();
+    if !meta.requires.is_empty() {
+        if let Err(err) = heroku_mods::install_requirements(&meta.requires).await {
+            let _ = std::fs::remove_file(&target);
+            let packages = meta.requires.join(", ");
+            return Err(format!("Не удалось установить зависимости ({packages}): {err}"));
+        }
+        installed.extend(meta.requires.iter().cloned());
+    }
+    let mut last_error = String::new();
+    for _ in 0..6 {
+        match heroku_mods::check_import(account, &meta).await {
+            heroku_mods::ImportCheck::Ok => {
+                last_error.clear();
+                break;
+            }
+            heroku_mods::ImportCheck::Missing(name) => {
+                let Some(package) = heroku_mods::pip_package_for_import(&name) else {
+                    last_error = format!("Не найден обязательный модуль Python: {name}");
+                    break;
+                };
+                tracing::info!("loadmod: installing missing library {package} for {}", meta.stem);
+                if let Err(err) = heroku_mods::install_requirements(&[package.clone()]).await {
+                    last_error = format!("Не удалось установить зависимость {package}: {err}");
+                    break;
+                }
+                if !installed.iter().any(|item| item.eq_ignore_ascii_case(&package)) {
+                    installed.push(package);
+                }
+            }
+            heroku_mods::ImportCheck::Failed(err) => {
+                last_error = err;
+                break;
+            }
+        }
+    }
+    if !last_error.is_empty() {
+        let _ = std::fs::remove_file(&target);
+        return Err(last_error);
+    }
+    Ok((meta, installed))
+}
+
 fn hk_loader(lang: Lang, key: &str) -> String {
     t(lang, &format!("hk.loader.{key}"))
 }
@@ -473,7 +502,7 @@ fn hk_section(lang: Lang, section: &str, key: &str) -> String {
     t(lang, &format!("hk.{section}.{key}"))
 }
 
-fn render_loaded_html(lang: Lang, prefix: &str, meta: &HModule, installed: &[String]) -> String {
+pub(crate) fn render_loaded_html(lang: Lang, prefix: &str, meta: &HModule, installed: &[String]) -> String {
     let undoc = hk_section(lang, "loader", "undoc");
     let mut commands = meta.commands.clone();
     commands.sort_by_key(|command| command.name.to_lowercase());

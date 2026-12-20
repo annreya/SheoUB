@@ -31,9 +31,6 @@ impl Module for SettingsModule {
     fn commands(&self) -> Vec<CommandDef> {
         vec![
             CommandDef::new("settings", "cmd.settings.desc").permission(Permission::Owner),
-            CommandDef::new("set", "cmd.set.desc")
-                .permission(Permission::Owner)
-                .usage("<ключ> <значение>"),
             CommandDef::new("setprefix", "cmd.setprefix.desc")
                 .permission(Permission::Owner)
                 .usage("<префикс>"),
@@ -81,7 +78,6 @@ impl Module for SettingsModule {
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
             "settings" => self.show(ctx).await,
-            "set" => self.set(ctx).await,
             "setprefix" => self.set_prefix(ctx).await,
             "setprefixes" => self.set_prefixes(ctx).await,
             "addalias" => self.add_alias(ctx).await,
@@ -104,64 +100,12 @@ impl Module for SettingsModule {
 
 impl SettingsModule {
     async fn show(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let lang = ctx.lang;
-        let theme = ctx.account.theme();
-        let prefix = ctx.account.prefix();
-        let prefixes = ctx.account.prefixes().join(" ");
-        let plugins_enabled = ctx
-            .account
-            .config
-            .read()
-            .map(|cfg| cfg.plugins.enabled)
-            .unwrap_or(false);
-
-        let view_label = if ctx.account.rich_view() {
-            t(lang, "settings.view_rich")
-        } else {
-            t(lang, "settings.view_plain")
-        };
-        let columns = ctx.account.help_columns().to_string();
-        let rows = vec![
-            vec![t(lang, "settings.prefix"), prefix.clone()],
-            vec![t(lang, "settings.prefixes"), prefixes],
-            vec![t(lang, "settings.lang"), format!("{} ({})", lang.label(), lang.code())],
-            vec![t(lang, "settings.view"), view_label],
-            vec![t(lang, "settings.columns"), columns],
-            vec![t(lang, "settings.brand"), theme.brand.clone()],
-            vec![t(lang, "settings.sub_bullet"), theme.sub_bullet.clone()],
-            vec![t(lang, "settings.icon_ok"), theme.icons.ok.clone()],
-            vec![t(lang, "settings.icon_err"), theme.icons.err.clone()],
-            vec![t(lang, "settings.icon_info"), theme.icons.info.clone()],
-            vec![t(lang, "settings.icon_warn"), theme.icons.warn.clone()],
-            vec![t(lang, "settings.icon_bullet"), theme.icons.bullet.clone()],
-            vec![t(lang, "settings.icon_arrow"), theme.icons.arrow.clone()],
-            vec![t(lang, "settings.icon_command"), theme.icons.command.clone()],
-            vec![t(lang, "settings.icon_module"), theme.icons.module.clone()],
-            vec![t(lang, "settings.icon_star"), theme.icons.star.clone()],
-            vec![t(lang, "settings.icon_clock"), theme.icons.clock.clone()],
-            vec![t(lang, "settings.icon_user"), theme.icons.user.clone()],
-            vec![t(lang, "settings.plugins"), if plugins_enabled { t(lang, "common.enabled") } else { t(lang, "common.disabled") }],
-        ];
-
-        let page = Page::new()
-            .h2(format!("{} {}", theme.icons.command, t(lang, "settings.title")))
-            .p(tf(lang, "settings.intro", &[("prefix", &prefix)]))
-            .table(
-                vec![t(lang, "settings.field"), t(lang, "settings.value")],
-                rows,
-            )
-            .divider()
-            .details(
-                t(lang, "settings.keys_title"),
-                false,
-                vec![sheo_ui::Block::Paragraph(format!(
-                    "prefix, lang, view, help.columns, brand, sub_bullet, allow_nonstandart_prefixes, icon.ok, icon.err, icon.info, icon.warn, icon.bullet, icon.arrow, icon.command, icon.module, icon.star, icon.clock, icon.user"
-                ))],
-            )
-            .footer(tf(lang, "settings.footer", &[("prefix", &prefix)]));
-        ctx.reply_page(page).await
+        let html = crate::builtin::cfg::render_settings_menu(&ctx.account);
+        let fallback = html_to_plain(&ctx.account.sanitize_html(html.clone()));
+        crate::builtin::cfg::send_menu(&ctx.account, ctx, html, fallback).await
     }
 
+    #[allow(dead_code)]
     async fn set(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let theme = ctx.account.theme();

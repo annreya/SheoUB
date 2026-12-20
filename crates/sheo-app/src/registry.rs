@@ -65,6 +65,7 @@ pub struct CommandContext {
     pub reply_to: Option<i32>,
     pub sender_id: i64,
     pub is_private: bool,
+    pub outgoing: bool,
     pub lang: Lang,
 }
 

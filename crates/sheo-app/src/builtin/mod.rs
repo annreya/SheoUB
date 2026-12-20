@@ -1,6 +1,8 @@
 pub mod accounts;
+pub mod ai;
 pub mod backup;
 pub mod calc;
+pub mod cfg;
 pub mod config_mod;
 pub mod help;
 pub mod info;
@@ -42,6 +44,7 @@ pub fn register_all(registry: &mut Registry) -> anyhow::Result<()> {
     registry.register(Arc::new(quickstart::QuickstartModule))?;
     registry.register(Arc::new(updater::UpdaterModule))?;
     registry.register(Arc::new(inline::InlineModule))?;
+    registry.register(Arc::new(ai::AiModule))?;
     registry.register(Arc::new(test_mod::TestModule))?;
     Ok(())
 }
