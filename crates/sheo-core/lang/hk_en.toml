@@ -1,4 +1,4 @@
-# SheoUB language pack
+﻿# SheoUB language pack
 
 ["$inline"]
 "opening_form" = " <b>Opening form...</b>"
@@ -613,7 +613,7 @@
 "rich_mode_doc" = "Rich formatting for module load messages"
 "ignored_update_modules_doc" = "Links of modules whose updates are ignored"
 "show_banner_doc" = "Show the module banner (# meta banner) as a preview"
-"'404'" = "<tg-emoji emoji-id=5121063440311386962>❌</tg-emoji> <b>Module not found</b>"
+"404" = "<tg-emoji emoji-id=5121063440311386962>❌</tg-emoji> <b>Module not found</b>"
 "_cmd_doc_dlmall" = "Installs ALL modules from the selected repository (chosen with a button)"
 "_cmd_doc_ml" = "<module> - Sends the module file (by name or class name; if there is no exact match, the closest one is sent)"
 "verify_required" = "<tg-emoji emoji-id=5188463524568926712>⚠️</tg-emoji> <b>Module installation is locked until you pass a short check (4 safety questions) in <a href=\"https://t.me/{}?start=lm_verify\">your bot</a></b>"
