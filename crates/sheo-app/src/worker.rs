@@ -74,6 +74,14 @@ pub async fn run_account(
         });
     }
 
+    // First-run onboarding: welcome -> language -> backup period.
+    {
+        let onb_account = Arc::clone(&account);
+        tokio::spawn(async move {
+            crate::builtin::help::start_onboarding(&onb_account).await;
+        });
+    }
+
     // Periodic backups (`set_backup_period`).
     crate::builtin::backup::spawn_periodic(Arc::clone(&account));
 
@@ -717,6 +725,9 @@ async fn run_heroku_command(
         is_private: chat > 0,
         reply_to,
         prefix,
+        api: None,
+        inline_message_id: None,
+        cb_id: None,
     };
     let task_account = std::sync::Arc::clone(account);
     tokio::spawn(async move {

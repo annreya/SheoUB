@@ -516,6 +516,9 @@ pub struct HerokuEvent {
     pub is_private: bool,
     pub reply_to: Option<i32>,
     pub prefix: String,
+    pub api: Option<Arc<crate::botapi::BotApi>>,
+    pub inline_message_id: Option<String>,
+    pub cb_id: Option<String>,
 }
 
 fn venv_python(root: &Path) -> Option<PathBuf> {
@@ -1088,8 +1091,98 @@ async fn peer_for_chat(
     ))
 }
 
+
+fn save_py_callback(account: &Arc<AccountRuntime>, token: &str, payload: &Value) {
+    if let Ok(mut store) = account.store.lock() {
+        let _ = store.set(&format!("heroku.pycb.{token}"), payload);
+        let _ = store.save();
+    }
+}
+
+pub fn take_py_callback(account: &Arc<AccountRuntime>, token: &str) -> Option<Value> {
+    let mut store = account.store.lock().ok()?;
+    let key = format!("heroku.pycb.{token}");
+    let value: Option<Value> = store.get(&key);
+    if value.is_some() {
+        store.remove(&key);
+        let _ = store.save();
+    }
+    value
+}
+
+fn build_inline_html(
+    account: &Arc<AccountRuntime>,
+    module: &HModule,
+    event: &HerokuEvent,
+    text: &str,
+    buttons: &Value,
+) -> Result<String, CallError> {
+    let body = sheo_core::util::escape_html(text).replace('\n', "<br>");
+    let mut html = format!("<p>{body}</p>\n");
+    if let Some(rows) = buttons.as_array() {
+        for row in rows {
+            let cells = row.as_array().cloned().unwrap_or_default();
+            let mut pairs: Vec<(String, String)> = Vec::new();
+            let mut urls: Vec<(String, String)> = Vec::new();
+            for cell in cells {
+                let label = cell.get("text").and_then(Value::as_str).unwrap_or("").chars().take(60).collect::<String>();
+                let kind = cell.get("type").and_then(Value::as_str).unwrap_or("");
+                if kind == "url" || (kind != "action" && cell.get("url").and_then(Value::as_str).is_some()) {
+                    if let Some(url) = cell.get("url").and_then(Value::as_str) {
+                        urls.push((label, url.to_string()));
+                    }
+                    continue;
+                }
+                if kind == "action" {
+                    let action = cell.get("action").and_then(Value::as_str).unwrap_or("");
+                    if action == "url" {
+                        if let Some(url) = cell.get("url").and_then(Value::as_str) {
+                            urls.push((label, url.to_string()));
+                        }
+                    } else if matches!(action, "close" | "delete" | "close_notify") {
+                        pairs.push((label, "m:close".to_string()));
+                    }
+                    continue;
+                }
+                if let Some(method) = cell.get("callback").and_then(Value::as_str) {
+                    let token = crate::inline_panel::new_token("m");
+                    let payload = json!({
+                        "module_file": module.file.display().to_string(),
+                        "class_name": module.class_name,
+                        "method": method,
+                        "args": cell.get("args").cloned().unwrap_or_else(|| json!([])),
+                        "chat_id": event.chat_id,
+                    });
+                    save_py_callback(account, &token, &payload);
+                    pairs.push((label, format!("m:{token}")));
+                }
+            }
+            if !pairs.is_empty() {
+                html.push_str(&crate::botapi::rich_button_row(&pairs));
+                html.push('\n');
+            }
+            if !urls.is_empty() {
+                let items = urls
+                    .iter()
+                    .map(|(label, url)| {
+                        format!(
+                            "<tg-button type=\"url\" url=\"{}\">{}</tg-button>",
+                            sheo_core::util::escape_attr(url),
+                            sheo_core::util::escape_html(label)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
+                html.push_str(&format!("<tg-button-row>{items}</tg-button-row>\n"));
+            }
+        }
+    }
+    Ok(html)
+}
+
 async fn handle_call(
     account: &Arc<AccountRuntime>,
+    module: &HModule,
     event: &HerokuEvent,
     method: &str,
     params: &Value,
@@ -1097,6 +1190,64 @@ async fn handle_call(
     match method {
         "get_entity" | "resolve_username" => get_entity_call(account, params).await,
         "rpc" => rpc_call(account, params).await,
+        "inline_form" => {
+            let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
+            let peer = peer_for_chat(account, event, chat_id).await?;
+            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            let buttons = params.get("buttons").cloned().unwrap_or_else(|| json!([]));
+            let html = build_inline_html(account, module, event, text, &buttons)?;
+            let plain = sheo_core::util::html_to_plain(text);
+            let title = plain.lines().next().unwrap_or("SheoUB").chars().take(80).collect::<String>();
+            let desc = plain.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
+            crate::inline_panel::send_article(account, peer, chat_id, &title, &desc, html)
+                .await
+                .map_err(|err| CallError::rpc(err.to_string()))?;
+            if let Some(mid) = params.get("message_id").and_then(Value::as_i64) {
+                let _ = account.tg.delete_message(peer, mid as i32).await;
+            }
+            Ok(json!({"ok": true}))
+        }
+        "inline_edit" => {
+            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            let buttons = params.get("buttons").cloned().unwrap_or_else(|| json!([]));
+            let html = build_inline_html(account, module, event, text, &buttons)?;
+            let Some(api) = event.api.as_ref() else {
+                return Err(CallError::rpc("inline bot is not available"));
+            };
+            let msg_id = if event.message_id > 0 { Some(event.message_id as i64) } else { None };
+            crate::builtin::help::edit_panel(
+                api,
+                event.inline_message_id.as_deref(),
+                Some(event.chat_id),
+                msg_id,
+                &html,
+            )
+            .await
+            .map_err(|err| CallError::rpc(err.to_string()))?;
+            Ok(json!({"ok": true}))
+        }
+        "callback_answer" => {
+            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            let alert = params.get("show_alert").and_then(Value::as_bool).unwrap_or(false);
+            if let (Some(api), Some(cb_id)) = (event.api.as_ref(), event.cb_id.as_deref()) {
+                api.answer_callback(cb_id, text, alert).await;
+            }
+            Ok(json!(true))
+        }
+        "inline_delete" => {
+            if let Some(api) = event.api.as_ref() {
+                let msg_id = if event.message_id > 0 { Some(event.message_id as i64) } else { None };
+                let _ = crate::builtin::help::edit_panel(
+                    api,
+                    event.inline_message_id.as_deref(),
+                    Some(event.chat_id),
+                    msg_id,
+                    "<p>Сообщение закрыто</p>",
+                )
+                .await;
+            }
+            Ok(json!(true))
+        }
         "send_message" => {
             let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
             let peer = peer_for_chat(account, event, chat_id).await?;
@@ -1333,7 +1484,7 @@ pub async fn execute(
                 let id = value.get("id").cloned().unwrap_or(Value::Null);
                 let method = value.get("method").and_then(Value::as_str).unwrap_or("");
                 let params = value.get("params").cloned().unwrap_or(Value::Null);
-                let response = match handle_call(account, event, method, &params).await {
+                let response = match handle_call(account, module, event, method, &params).await {
                     Ok(result) => json!({"id": id, "ok": true, "result": result}),
                     Err(err) => json!({"id": id, "ok": false, "error": err.to_json()}),
                 };
@@ -1391,6 +1542,172 @@ pub async fn execute(
                 .tg
                 .send_text(event.peer, text, Some(event.message_id), false)
                 .await;
+        }
+    }
+    Ok(())
+}
+
+
+/// Runs a Python module callback (inline button press) in a fresh host process.
+pub async fn execute_callback(
+    account: &Arc<AccountRuntime>,
+    api: Arc<crate::botapi::BotApi>,
+    payload: Value,
+    cb_id: &str,
+    inline_message_id: Option<&str>,
+    chat_id: i64,
+    message_id: i32,
+) -> anyhow::Result<()> {
+    let module_file = payload.get("module_file").and_then(Value::as_str).unwrap_or("").to_string();
+    let class_name = payload.get("class_name").and_then(Value::as_str).unwrap_or("").to_string();
+    let method = payload.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+    let args = payload.get("args").cloned().unwrap_or_else(|| json!([]));
+    if module_file.is_empty() || method.is_empty() {
+        anyhow::bail!("invalid module callback payload");
+    }
+    let path = PathBuf::from(&module_file);
+    let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or("module").to_string();
+    let module = HModule {
+        name: payload.get("name").and_then(Value::as_str).unwrap_or(&stem).to_string(),
+        stem: stem.clone(),
+        class_name: class_name.clone(),
+        file: path,
+        description: String::new(),
+        commands: Vec::new(),
+        disabled: false,
+        version: None,
+        developer: None,
+        banner: None,
+        requires: Vec::new(),
+    };
+    let Some(python) = find_python() else {
+        anyhow::bail!("python is not installed");
+    };
+    let host = ensure_runtime(&account.paths.root)?;
+    let (db_values, db_keys) = {
+        let store = account.store.lock().map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+        let prefix = format!("hmod.{}.", module.stem);
+        let keys: Vec<String> = store.keys_with_prefix(&prefix);
+        let mut map = serde_json::Map::new();
+        for key in &keys {
+            if let Some(value) = store.get::<Value>(key) {
+                map.insert(key[prefix.len()..].to_string(), value);
+            }
+        }
+        (Value::Object(map), prefix)
+    };
+    let peer = if let Some(p) = account.panel_peer(chat_id).or_else(|| account.panel_peer(account.id)) {
+        p
+    } else if chat_id == account.id {
+        account.tg.self_peer().await?
+    } else {
+        anyhow::bail!("callback chat peer is unknown");
+    };
+    let event = HerokuEvent {
+        peer,
+        invoked: method.clone(),
+        args_raw: String::new(),
+        chat_id,
+        message_id,
+        sender_id: account.id,
+        is_private: chat_id > 0,
+        reply_to: None,
+        prefix: account.prefix(),
+        api: Some(Arc::clone(&api)),
+        inline_message_id: inline_message_id.map(str::to_string),
+        cb_id: Some(cb_id.to_string()),
+    };
+    let host_payload = json!({
+        "mode": "callback",
+        "account_id": account.id,
+        "module_file": module.file.display().to_string(),
+        "class_name": module.class_name,
+        "method": method,
+        "args": args,
+        "db": db_values,
+        "call": {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "inline_message_id": inline_message_id,
+            "cb_id": cb_id,
+        },
+    });
+    let mut child = tokio::process::Command::new(python)
+        .env("GIT_PYTHON_REFRESH", "quiet")
+        .arg(&host)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("cannot open Python stdin"))?;
+    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("cannot open Python stdout"))?;
+    let stderr = child.stderr.take().ok_or_else(|| anyhow::anyhow!("cannot open Python stderr"))?;
+    stdin.write_all(format!("{host_payload}\n").as_bytes()).await?;
+    stdin.flush().await?;
+    let stderr_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr).lines();
+        let mut collected = String::new();
+        while let Ok(Some(line)) = reader.next_line().await {
+            let trimmed = line.trim_end();
+            if !trimmed.is_empty() {
+                collected.push_str(trimmed);
+                collected.push('\n');
+                if collected.len() > 8000 {
+                    collected.drain(..collected.len() - 8000);
+                }
+            }
+        }
+        collected
+    });
+    let mut reader = BufReader::new(stdout).lines();
+    let mut final_response: Option<Value> = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        let line = match tokio::time::timeout_at(deadline, reader.next_line()).await {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => break,
+            Ok(Err(err)) => { warn!("callback stdout read failed: {err}"); break; }
+            Err(_) => { let _ = child.kill().await; anyhow::bail!("callback host timed out"); }
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() { continue; }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else { continue; };
+        match value.get("type").and_then(Value::as_str).unwrap_or("") {
+            "call" => {
+                let id = value.get("id").cloned().unwrap_or(Value::Null);
+                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+                let params = value.get("params").cloned().unwrap_or(Value::Null);
+                let response = match handle_call(account, &module, &event, method, &params).await {
+                    Ok(result) => json!({"id": id, "ok": true, "result": result}),
+                    Err(err) => json!({"id": id, "ok": false, "error": err.to_json()}),
+                };
+                let line = format!("{response}\n");
+                if stdin.write_all(line.as_bytes()).await.is_err() { break; }
+                let _ = stdin.flush().await;
+            }
+            "final" => final_response = Some(value),
+            _ => {}
+        }
+    }
+    drop(stdin);
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    let stderr_text = stderr_task.await.unwrap_or_default();
+    api.answer_callback(cb_id, "", false).await;
+    let Some(response) = final_response else {
+        let detail = truncate(stderr_text.trim(), 400);
+        anyhow::bail!("callback host finished without response{}", if detail.is_empty() { String::new() } else { format!(": {detail}") });
+    };
+    if let Some(db) = response.get("db").and_then(Value::as_object) {
+        if let Ok(mut store) = account.store.lock() {
+            for (key, value) in db {
+                let _ = store.set(&format!("{db_keys}{key}"), value);
+            }
+            let _ = store.save();
+        }
+    }
+    if let Some(err) = response.get("error").and_then(Value::as_str) {
+        if !err.trim().is_empty() {
+            warn!("Python module callback {method} failed: {err}");
         }
     }
     Ok(())

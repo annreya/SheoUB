@@ -224,7 +224,7 @@ fn command_names(entry: &ModEntry, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-fn module_label(entry: &ModEntry, prefix: &str) -> String {
+fn module_label(entry: &ModEntry, _prefix: &str) -> String {
     let mut marks = String::new();
     if entry.disabled {
         marks.push_str(" ⛔");
@@ -232,18 +232,20 @@ fn module_label(entry: &ModEntry, prefix: &str) -> String {
     if entry.hidden {
         marks.push_str(" 👁");
     }
+    format!("{} {}{}", entry.icon, truncate(&entry.name, 24), marks)
+}
+
+fn module_commands_quote(entry: &ModEntry, prefix: &str) -> Option<String> {
     let names = command_names(entry, prefix);
     if names.is_empty() {
-        format!("{} {}{}", entry.icon, truncate(&entry.name, 24), marks)
-    } else {
-        format!(
-            "{} {}{}: ( {} )",
-            entry.icon,
-            truncate(&entry.name, 24),
-            marks,
-            names.join(" | ")
-        )
+        return None;
     }
+    let body = names
+        .iter()
+        .map(|name| format!("<code>{}</code>", esc(name)))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    Some(format!("<blockquote expandable>{body}</blockquote>\n"))
 }
 
 fn module_button(
@@ -309,40 +311,39 @@ fn render_home(
     let core_total = core.len();
     let loaded_total = loaded.len();
     let _ = page;
-    let core_buttons: Vec<(String, String)> = core
-        .iter()
-        .map(|entry| module_button(entry, &prefix, scope, 0, filter))
-        .collect();
-    let loaded_buttons: Vec<(String, String)> = loaded
-        .iter()
-        .map(|entry| module_button(entry, &prefix, scope, 0, filter))
-        .collect();
-
-    if !core_buttons.is_empty() {
+    if !core.is_empty() {
         html.push_str(&format!(
             "<details><summary><b>{} ({})</b></summary>\n",
             esc(&hk(lang, "help", "rich_core")),
             core_total
         ));
-        for button in &core_buttons {
-            html.push_str(&rich_button_row(std::slice::from_ref(button)));
+        for entry in &core {
+            let button = module_button(entry, &prefix, scope, 0, filter);
+            html.push_str(&rich_button_row(std::slice::from_ref(&button)));
             html.push('\n');
+            if let Some(quote) = module_commands_quote(entry, &prefix) {
+                html.push_str(&quote);
+            }
         }
         html.push_str("</details>\n");
     }
-    if !loaded_buttons.is_empty() {
+    if !loaded.is_empty() {
         html.push_str(&format!(
             "<details><summary><b>{} ({})</b></summary>\n",
             esc(&hk(lang, "help", "rich_modules")),
             loaded_total
         ));
-        for button in &loaded_buttons {
-            html.push_str(&rich_button_row(std::slice::from_ref(button)));
+        for entry in &loaded {
+            let button = module_button(entry, &prefix, scope, 0, filter);
+            html.push_str(&rich_button_row(std::slice::from_ref(&button)));
             html.push('\n');
+            if let Some(quote) = module_commands_quote(entry, &prefix) {
+                html.push_str(&quote);
+            }
         }
         html.push_str("</details>\n");
     }
-    if core_buttons.is_empty() && loaded_buttons.is_empty() {
+    if core.is_empty() && loaded.is_empty() {
         html.push_str(&format!(
             "<p><b>{}</b></p>\n",
             esc(&hk(lang, "help", "rich_modules"))
@@ -364,7 +365,6 @@ fn render_module(
     let entry = entry_by_key(account, key)?;
     let undoc = hk(lang, "help", "undoc");
     let commands_title = hk(lang, "help", "rich_commands");
-    let core_notice = hk(lang, "help", "core_notice");
     let heroku = entry.heroku.as_ref();
 
     let mut html = String::new();
@@ -377,9 +377,8 @@ fn render_module(
     if preview_enabled {
         if let Some(banner) = heroku.and_then(|module| module.banner.as_ref()) {
             html.push_str(&format!(
-                "<p><a href=\"{}\">{}</a></p>\n",
-                sheo_core::util::escape_attr(banner),
-                esc(&t(lang, "help.ui_banner"))
+                "<figure><img src=\"{}\"/></figure>\n",
+                sheo_core::util::escape_attr(banner)
             ));
         }
     }
@@ -396,40 +395,15 @@ fn render_module(
     };
     html.push_str(&format!("<blockquote>{description}</blockquote>\n"));
 
-    let status = if entry.disabled {
-        format!("⛔ {}", t(lang, "common.disabled"))
-    } else {
-        format!("✅ {}", t(lang, "common.enabled"))
-    };
-    let mut meta = format!("{}: {status}", esc(&t(lang, "help.ui_status")));
-    if entry.hidden {
-        meta.push_str(&format!(" · 👁 {}", t(lang, "help.ui_hidden_mark")));
-    }
-    html.push_str(&format!("<p><i>{meta}</i></p>\n"));
-
-    if let Some(developer) = heroku.and_then(|module| module.developer.as_ref()) {
-        let developer_line = hk(lang, "help", "developer");
-        html.push_str(&format!(
-            "<p>{}</p>\n",
-            fill(&developer_line, &[&esc(developer.trim())])
-        ));
-    }
-    if let Some(dependencies) = heroku.map(|module| &module.requires).filter(|deps| !deps.is_empty()) {
-        let list = dependencies
-            .iter()
-            .map(|dependency| format!("<code>{}</code>", esc(dependency)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let template = hk(lang, "loader", "depends_from");
-        html.push_str(&format!("<p>{}</p>\n", fill(template.trim(), &[&list])));
-    }
-
     html.push_str(&format!(
-        "<details open><summary><b>{}</b></summary>\n",
+        "<details><summary><b>{}</b></summary>\n",
         esc(&commands_title)
     ));
     if entry.commands.is_empty() {
-        html.push_str(&format!("<blockquote>{}</blockquote>\n", esc(&t(lang, "help.ui_no_commands"))));
+        html.push_str(&format!(
+            "<blockquote>{}</blockquote>\n",
+            esc(&t(lang, "help.ui_no_commands"))
+        ));
     } else {
         let mut lines = String::new();
         for (command, description) in &entry.commands {
@@ -450,8 +424,42 @@ fn render_module(
         html.push_str(&format!("<blockquote expandable>{lines}</blockquote>\n"));
     }
     html.push_str("</details>\n");
-    if !entry.is_heroku() {
-        html.push_str(&format!("<p>{core_notice}</p>\n"));
+
+    let status = if entry.disabled {
+        format!("⛔ {}", t(lang, "common.disabled"))
+    } else {
+        format!("✅ {}", t(lang, "common.enabled"))
+    };
+    let mut meta = format!("{}: {status}", esc(&t(lang, "help.ui_status")));
+    if entry.hidden {
+        meta.push_str(&format!(" · 👁 {}", t(lang, "help.ui_hidden_mark")));
+    }
+    html.push_str(&format!("<blockquote>{meta}</blockquote>\n"));
+
+    if let Some(developer) = heroku.and_then(|module| module.developer.as_ref()) {
+        let developer_line = hk(lang, "help", "developer");
+        html.push_str(&format!(
+            "<blockquote>{}</blockquote>\n",
+            fill(&developer_line, &[&esc(developer.trim())])
+        ));
+    } else if !entry.is_heroku() {
+        html.push_str(&format!("<blockquote>{}</blockquote>\n", esc(&t(lang, "help.name"))));
+    }
+    if let Some(dependencies) = heroku.map(|module| &module.requires).filter(|deps| !deps.is_empty()) {
+        let list = dependencies
+            .iter()
+            .map(|dependency| format!("<code>{}</code>", esc(dependency)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let template = hk(lang, "loader", "depends_from");
+        html.push_str(&format!("<blockquote>{}</blockquote>\n", fill(template.trim(), &[&list])));
+    }
+    if let Some(banner_url) = heroku.and_then(|module| module.banner.as_ref()) {
+        html.push_str(&format!(
+            "<p><a href=\"{}\">{}</a></p>\n",
+            sheo_core::util::escape_attr(banner_url),
+            esc(&t(lang, "help.ui_banner"))
+        ));
     }
 
     let hide_label = if entry.hidden {
@@ -599,7 +607,7 @@ fn decode_rich_callback(raw: &str) -> String {
     ] {
         if let Ok(bytes) = engine.decode(raw) {
             if let Ok(text) = String::from_utf8(bytes) {
-                if text.starts_with("h:") || text.starts_with("c:") || text.starts_with("g:") || text.starts_with("a:") || text.starts_with("l:") || text.starts_with('/') {
+                if text.starts_with("h:") || text.starts_with("c:") || text.starts_with("g:") || text.starts_with("a:") || text.starts_with("l:") || text.starts_with("m:") || text.starts_with('/') {
                     return text;
                 }
             }
@@ -660,6 +668,45 @@ pub(crate) async fn edit_panel(
     Ok(())
 }
 
+/// Sends the first-run onboarding flow (once per account) into Saved Messages.
+pub async fn start_onboarding(account: &Arc<AccountRuntime>) {
+    let done = account
+        .store
+        .lock()
+        .ok()
+        .and_then(|store| store.get::<bool>("onboarding.done"))
+        .unwrap_or(false);
+    if done {
+        return;
+    }
+    let Some(api) = account.bot_api() else {
+        return;
+    };
+    let Ok(peer) = account.tg.self_peer().await else {
+        return;
+    };
+    let chat_id = account.id;
+    let body = "👋 Добро пожаловать в SheoUB!\n\nЮзербот установлен. Давайте быстро настроим язык и периодичность резервных копий.";
+    let html = format!(
+        "<p>{}</p>\n{}",
+        esc(&body).replace('\n', "<br>"),
+        rich_button_row(&[(
+            "Продолжить".to_string(),
+            "onb:step:lang".to_string()
+        )])
+    );
+    let html = account.sanitize_html(html);
+    match crate::inline_panel::send_article(account, peer, chat_id, "Добро пожаловать", "SheoUB установлен", html).await {
+        Ok(()) => {
+            if let Ok(mut store) = account.store.lock() {
+                let _ = store.set("onboarding.started", &true);
+                let _ = store.save();
+            }
+        }
+        Err(err) => tracing::warn!("onboarding: cannot send welcome: {err:#}"),
+    }
+}
+
 /// Handles a Bot API `callback_query` produced by the interactive help panel.
 pub async fn handle_callback(
     account: &Arc<AccountRuntime>,
@@ -702,6 +749,111 @@ pub async fn handle_callback(
             message_id,
         )
         .await?;
+        return Ok(());
+    }
+
+    // First-run onboarding (`onb:...`).
+    if data.starts_with("onb:") {
+        if data == "onb:step:lang" {
+            let rows = rich_button_row(&[("🇷🇺 Русский".to_string(), "onb:lang:ru".to_string())])
+                + "\n"
+                + &rich_button_row(&[("🇬🇧 English".to_string(), "onb:lang:en".to_string())])
+                + "\n"
+                + &rich_button_row(&[("🇺🇦 Українська".to_string(), "onb:lang:uk".to_string())]);
+            let html = format!(
+                "<h1>🌐 Выберите язык</h1>\n<p>Язык можно будет сменить позже командой <code>.setlang</code>.</p>\n{rows}"
+            );
+            let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+            api.answer_callback(&cb_id, "", false).await;
+            return Ok(());
+        }
+        if let Some(code) = data.strip_prefix("onb:lang:") {
+            if let Ok(mut store) = account.store.lock() {
+                let _ = store.set("settings.lang", &code.to_string());
+                let _ = store.save();
+            }
+            let rows = rich_button_row(&[("24 часа".to_string(), "onb:backup:24".to_string())])
+                + "\n"
+                + &rich_button_row(&[
+                    ("12 часов".to_string(), "onb:backup:12".to_string()),
+                    ("6 часов".to_string(), "onb:backup:6".to_string()),
+                ])
+                + "\n"
+                + &rich_button_row(&[("Отключить".to_string(), "onb:backup:0".to_string())]);
+            let html = format!(
+                "<h1>💾 Частота резервных копий</h1>\n<p>Бэкапы будут отправляться в топик «Backups» служебного форума. Периодичность можно изменить позже командой <code>.set_backup_period</code>.</p>\n{rows}"
+            );
+            let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+            api.answer_callback(&cb_id, "", false).await;
+            return Ok(());
+        }
+        if let Some(hours_raw) = data.strip_prefix("onb:backup:") {
+            let hours = hours_raw.parse::<u64>().unwrap_or(24).min(199);
+            if let Ok(mut store) = account.store.lock() {
+                let _ = store.set("backup.period_hours", &hours);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if hours > 0 {
+                    let _ = store.set("backup.last_ts", &now);
+                }
+                let _ = store.set("onboarding.done", &true);
+                let _ = store.save();
+            }
+            let _ = crate::forums::backups_topic(account).await;
+            let text = if hours == 0 {
+                "<h1>✅ Готово</h1>\n<p>Автоматические бэкапы отключены. Юзербот настроен и готов к работе.</p>".to_string()
+            } else {
+                format!(
+                    "<h1>✅ Готово</h1>\n<p>Бэкапы будут создаваться каждые {hours} ч. Юзербот настроен и готов к работе.</p>"
+                )
+            };
+            let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &text).await;
+            api.answer_callback(&cb_id, "", false).await;
+            return Ok(());
+        }
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+
+    // Python module inline buttons (`m:<token>`).
+    if data.starts_with("m:") {
+        let token = data.trim_start_matches("m:").to_string();
+        if token == "close" {
+            if let Some(api_ref) = account.bot_api() {
+                let _ = edit_panel(
+                    api_ref.as_ref(),
+                    inline_message_id.as_deref(),
+                    chat_id,
+                    message_id,
+                    "<p>Сообщение закрыто</p>",
+                )
+                .await;
+            }
+            api.answer_callback(&cb_id, "", false).await;
+            return Ok(());
+        }
+        let Some(payload) = crate::heroku_mods::take_py_callback(account, &token) else {
+            api.answer_callback(&cb_id, "Кнопка устарела", true).await;
+            return Ok(());
+        };
+        let chat = chat_id.unwrap_or(0);
+        let msg_id = message_id.unwrap_or(0) as i32;
+        if let Err(err) = crate::heroku_mods::execute_callback(
+            account,
+            Arc::clone(api),
+            payload,
+            &cb_id,
+            inline_message_id.as_deref(),
+            chat,
+            msg_id,
+        )
+        .await
+        {
+            tracing::warn!("module callback failed: {err:#}");
+            api.answer_callback(&cb_id, "Ошибка модуля", true).await;
+        }
         return Ok(());
     }
 
@@ -1087,6 +1239,7 @@ impl HelpModule {
             {
                 return Ok(());
             }
+            let _ = ctx.account.bot_api();
             // Compact native fallback when the inline bot is unavailable or rate-limited.
             let entries = collect_modules(&ctx.account);
             let visible: Vec<&ModEntry> = entries
@@ -1105,17 +1258,12 @@ impl HelpModule {
                     &[&entries.len().to_string(), &hidden_text],
                 ));
             for entry in visible {
-                let names = command_names(entry, &prefix);
-                if names.is_empty() {
-                    page = page.p(format!("{} {}", entry.icon, entry.name));
+                let next = page.p(format!("{} {}", entry.icon, entry.name));
+                page = if let Some(quote) = module_commands_quote(entry, &prefix) {
+                    next.html(quote)
                 } else {
-                    page = page.p(format!(
-                        "{} {}: ( {} )",
-                        entry.icon,
-                        entry.name,
-                        names.join(" | ")
-                    ));
-                }
+                    next
+                };
             }
             return ctx.reply_page(page).await;
         }
@@ -1203,19 +1351,31 @@ impl HelpModule {
                     } else {
                         module.description.clone()
                     });
-                if let Some(developer) = module.developer.as_ref() {
-                    let line = fill(&hk(lang, "help", "developer"), &[developer.trim()]);
-                    page = page.p(sheo_core::util::html_to_plain(&line));
-                }
-                if let Some(banner) = module.banner.as_ref() {
-                    page = page.p(banner.clone());
-                }
                 if commands.is_empty() {
                     page = page.p(t(lang, "help.no_commands"));
                 } else {
                     page = page
                         .p(t(lang, "help.module_commands"))
                         .html(commands_block_html(&commands));
+                }
+                if module.banner.is_some() {
+                    page = page.p(t(lang, "help.ui_banner"));
+                }
+                let status_text = if module.disabled {
+                    format!("⛔ {}", t(lang, "common.disabled"))
+                } else {
+                    format!("✅ {}", t(lang, "common.enabled"))
+                };
+                page = page.html(format!(
+                    "<blockquote>{}: {}</blockquote>",
+                    t(lang, "help.ui_status"),
+                    status_text
+                ));
+                if let Some(developer) = module.developer.as_ref() {
+                    let line = fill(&hk(lang, "help", "developer"), &[developer.trim()]);
+                    page = page.html(format!(
+                        "<blockquote>{line}</blockquote>"
+                    ));
                 }
                 return ctx.reply_page(page).await;
             }

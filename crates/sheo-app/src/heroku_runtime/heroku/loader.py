@@ -33,9 +33,34 @@ class Library:
         self._lib_pointer[key] = value
 
 
-class _Inline:
+class Inline:
+    def __init__(self, module=None):
+        self._module = module
+
+    async def form(self, text="", message=None, reply_markup=None, silent=False, **kwargs):
+        import asyncio
+        from . import utils
+
+        buttons = utils.serialize_buttons(reply_markup)
+        ctx = utils._ctx()
+        base = getattr(ctx, "message", None) if ctx is not None else None
+        chat_id = 0
+        if base is not None:
+            chat_id = int(getattr(base, "chat_id", 0) or 0)
+        if message is not None:
+            chat_id = int(getattr(message, "chat_id", chat_id) or chat_id)
+        message_id = int(getattr(message, "id", 0) or 0) if message is not None else 0
+        payload = {
+            "chat_id": chat_id,
+            "message_id": message_id or None,
+            "text": "" if text is None else str(text),
+            "buttons": buttons,
+            "silent": bool(silent),
+        }
+        return await asyncio.to_thread(utils.bridge_call, "inline_form", payload)
+
     def __getattr__(self, name):
-        raise RuntimeError("Inline forms are not supported by the SheoUB Python host yet")
+        raise AttributeError(name)
 
 
 class CallableStrings(dict):
@@ -86,7 +111,7 @@ class Module:
     def __init__(self):
         self._db = None
         self._client = None
-        self.inline = _Inline()
+        self.inline = Inline(self)
         self.name = None
         self.allmodules = _AllModulesStub()
 

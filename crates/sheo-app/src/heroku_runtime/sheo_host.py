@@ -165,6 +165,53 @@ class _AllModulesStub:
         return "."
 
 
+class _ModuleDB(dict):
+    def __init__(self, data=None):
+        super().__init__(data or {})
+        self.raw = self
+
+    def get(self, *args, default=None):
+        if len(args) == 1:
+            key = args[0]
+            return super().get(key, default)
+        if len(args) == 2:
+            first, second = args
+            if isinstance(first, str) and isinstance(second, str):
+                key = first + "." + second
+                return super().get(key, default)
+            return super().get(first, second)
+        if len(args) >= 3:
+            section, key, fallback = args[0], args[1], args[2]
+            return super().get(str(section) + "." + str(key), fallback)
+        return default
+
+    def set(self, *args):
+        if len(args) == 1:
+            key, value = args[0], None
+        elif len(args) == 2:
+            key, value = args
+        else:
+            key, value = str(args[0]) + "." + str(args[1]), args[2]
+        super().__setitem__(key, value)
+        return True
+
+    def pointer(self, *args, **kwargs):
+        return {}
+
+    def dict(self):
+        return self
+
+    def __getitem__(self, key):
+        if isinstance(key, tuple) and len(key) == 2:
+            return super().__getitem__(str(key[0]) + "." + str(key[1]))
+        return super().__getitem__(key)
+
+    def __setitem__(self, key, value):
+        if isinstance(key, tuple) and len(key) == 2:
+            key = str(key[0]) + "." + str(key[1])
+        super().__setitem__(key, value)
+
+
 class ClientStub:
     def __init__(self, account_id=0):
         self.tg_id = account_id
@@ -193,23 +240,38 @@ class ClientStub:
             entity_id = int(target)
         except Exception:
             entity_id = 0
-        return await asyncio.to_thread(
-            utils.bridge_call, "get_entity", {"id": entity_id}
-        )
+        if entity_id != 0:
+            return await asyncio.to_thread(
+                utils.bridge_call, "get_entity", {"id": entity_id}
+            )
+        return types.Entity(id=0, title=str(entity_id), first_name="", username="")
 
     async def send_message(self, entity, text="", **kwargs):
         chat_id = int(getattr(entity, "id", entity) or 0)
         reply_to = kwargs.get("reply_to")
         raw = "" if text is None else str(text)
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             utils.bridge_call,
             "send_message",
             {
                 "chat_id": chat_id,
                 "reply_to": int(reply_to) if isinstance(reply_to, (int, float)) else None,
                 "text": raw,
+                "buttons": utils.serialize_buttons(kwargs.get("reply_markup")),
             },
         )
+        sent = types.Message({
+            "id": int(getattr(result, "id", 0) or 0),
+            "chat_id": chat_id,
+            "sender_id": 0,
+            "text": raw,
+            "is_private": chat_id > 0,
+        })
+        sent.client = self
+        return sent
+
+    async def send_file(self, entity, file=None, **kwargs):
+        return await self.send_message(entity, "", **kwargs)
 
     async def get_messages(self, *args, **kwargs):
         raise RuntimeError("client.get_messages is not supported by SheoUB's Python host yet")
@@ -274,6 +336,75 @@ def find_class(module, wanted):
 def format_exception(exc):
     detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
     return detail or repr(exc)
+
+
+
+
+class CallbackCall:
+    def __init__(self, info):
+        self.chat_id = int(info.get("chat_id") or 0)
+        self.message_id = int(info.get("message_id") or 0)
+        self.inline_message_id = info.get("inline_message_id")
+        self.cb_id = info.get("cb_id") or ""
+        self._text = info.get("text") or ""
+
+    async def answer(self, text="", show_alert=False, **kwargs):
+        return await asyncio.to_thread(utils.bridge_call, "callback_answer", {
+            "text": "" if text is None else str(text),
+            "show_alert": bool(show_alert),
+        })
+
+    async def edit(self, text=None, reply_markup=None, **kwargs):
+        if text is None:
+            text = self._text
+        buttons = utils.serialize_buttons(reply_markup)
+        result = await asyncio.to_thread(utils.bridge_call, "inline_edit", {
+            "text": "" if text is None else str(text),
+            "buttons": buttons,
+        })
+        self._text = "" if text is None else str(text)
+        return result
+
+    async def delete(self):
+        return await asyncio.to_thread(utils.bridge_call, "inline_delete", {})
+
+    async def respond(self, text="", **kwargs):
+        return await asyncio.to_thread(utils.bridge_call, "send_message", {
+            "chat_id": self.chat_id,
+            "text": "" if text is None else str(text),
+            "buttons": utils.serialize_buttons(kwargs.get("reply_markup")),
+        })
+
+    async def inline(self, *args, **kwargs):
+        return None
+
+
+def find_handler(instance, invoked):
+    for name in dir(instance):
+        try:
+            attribute = getattr(instance, name)
+        except Exception:
+            continue
+        if not callable(attribute):
+            continue
+        info = None
+        try:
+            info = getattr(attribute, "__sheo_command__", None)
+        except Exception:
+            info = None
+        if not isinstance(info, dict):
+            func = getattr(attribute, "__func__", attribute)
+            if getattr(func, "is_command", False):
+                info = {
+                    "name": getattr(func, "name", None) or getattr(func, "__name__", name),
+                    "aliases": getattr(func, "aliases", None) or ([getattr(func, "alias")] if getattr(func, "alias", None) else []),
+                }
+        if not isinstance(info, dict):
+            continue
+        names = {str(info.get("name") or "").lower()} | {str(alias).lower() for alias in info.get("aliases") or []}
+        if invoked in names:
+            return attribute
+    return None
 
 
 def main():
@@ -341,60 +472,97 @@ def main():
         return
 
     instance = cls()
-    instance._db = dict(data.get("db") or {})
+    instance._db = _ModuleDB(dict(data.get("db") or {}))
     instance._client = ClientStub(int(data.get("account_id") or 0))
     instance._allmodules = _AllModulesStub()
     instance.allmodules = instance._allmodules
+    instance.name = None
     try:
-        if getattr(instance, "name", None) is None:
-            strings = getattr(instance, "strings", {})
-            if isinstance(strings, dict):
-                instance.name = strings.get("name") or cls.__name__
+        strings = getattr(instance, "strings", {})
+        if isinstance(strings, dict):
+            instance.name = strings.get("name") or cls.__name__
     except Exception:
         pass
 
     invoked = (data.get("command") or "").lower()
-    handler = None
-    for name in dir(instance):
-        try:
-            attribute = getattr(instance, name)
-        except Exception:
-            continue
-        info = getattr(attribute, "__sheo_command__", None)
-        if not isinstance(info, dict) or not callable(attribute):
-            continue
-        names = {str(info.get("name") or "").lower()} | {
-            str(alias).lower() for alias in info.get("aliases") or []
-        }
-        if invoked in names:
-            handler = attribute
-            break
-    if handler is None:
-        emit(
-            {
-                "type": "final",
-                "error": f"command '{invoked}' was not found",
-                "db": instance._db,
-            }
-        )
-        return
+    instance = cls()
+    instance._db = _ModuleDB(dict(data.get("db") or {}))
+    client = ClientStub(int(data.get("account_id") or 0))
+    instance._client = client
+    instance.client = client
+    instance.database = instance._db
+    instance._allmodules = _AllModulesStub()
+    instance.allmodules = instance._allmodules
+    instance._sheo_module_file = module_file
+    instance._sheo_class_name = cls.__name__
+    try:
+        strings = getattr(instance, "strings", {})
+        if isinstance(strings, dict):
+            instance.name = strings.get("name") or cls.__name__
+        elif callable(strings):
+            instance.name = strings("name") or cls.__name__
+    except Exception:
+        pass
 
-    message = types.Message(data.get("message") or {})
-    message.args_raw = data.get("args_raw") or ""
-    if isinstance(data.get("reply_message"), dict):
-        message._reply_message = types.Message(data["reply_message"])
-    ctx.message = message
+    async def run_ready():
+        ready = getattr(instance, "client_ready", None)
+        if callable(ready):
+            try:
+                res = ready(client, instance._db)
+            except TypeError:
+                res = ready()
+            if inspect.isawaitable(res):
+                await res
+        if getattr(instance, "client", None) is None:
+            instance.client = client
 
     error = None
+    ctx = utils._ctx()
     try:
-        result = handler(message)
-        if inspect.isawaitable(result):
-            asyncio.run(result)
+        if mode == "callback":
+            method_name = str(data.get("method") or "")
+            callback = getattr(instance, method_name, None)
+            if not callable(callback):
+                raise RuntimeError(f"callback method '{method_name}' was not found")
+            call = CallbackCall(dict(data.get("call") or {}))
+            args = list(data.get("args") or [])
+            ctx.message = types.Message({
+                "id": call.message_id or 1,
+                "chat_id": call.chat_id,
+                "sender_id": int(data.get("account_id") or 0),
+                "is_private": call.chat_id > 0,
+                "text": "",
+            })
+            async def run_cb():
+                await run_ready()
+                result = callback(call, *args)
+                if inspect.isawaitable(result):
+                    await result
+            asyncio.run(run_cb())
+        else:
+            message = types.Message(data.get("message") or {})
+            message.args_raw = data.get("args_raw") or ""
+            message.client = client
+            if isinstance(data.get("reply_message"), dict):
+                message._reply_message = types.Message(data["reply_message"])
+            ctx.message = message
+            if invoked == "__client_ready__":
+                asyncio.run(run_ready())
+            else:
+                handler = find_handler(instance, invoked)
+                if handler is None:
+                    emit({"type": "final", "error": f"command '{invoked}' was not found", "db": instance._db.raw})
+                    return
+                async def run_cmd():
+                    await run_ready()
+                    result = handler(message)
+                    if inspect.isawaitable(result):
+                        await result
+                asyncio.run(run_cmd())
     except Exception as exc:
         traceback.print_exc(file=sys.stderr)
         error = format_exception(exc)
-
-    emit({"type": "final", "actions": [], "db": instance._db, "error": error})
+    emit({"type": "final", "actions": [], "db": instance._db.raw, "error": error})
 
 
 if __name__ == "__main__":

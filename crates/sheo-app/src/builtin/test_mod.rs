@@ -79,6 +79,57 @@ fn level_display_name(level: i64) -> String {
     }
 }
 
+
+async fn send_log_entries(
+    account: &crate::runtime::AccountRuntime,
+    peer: sheo_tl::PeerRef,
+    reply_to: Option<i32>,
+    entries: &[log_buffer::LogEntry],
+) -> anyhow::Result<()> {
+    let mut pending = String::new();
+    for entry in entries {
+        let is_error = entry.weight >= 40 || entry.message.contains("Traceback");
+        if is_error {
+            if !pending.is_empty() {
+                send_code_chunks(account, peer, reply_to, &pending).await?;
+                pending.clear();
+            }
+            let target = escape_html(&entry.target);
+            let message = escape_html(&entry.message).replace('\n', "\n");
+            let html = format!(
+                "<p><b>{target}</b></p>\n<p>🎯 <b>Source:</b> <code>{target}</code></p>\n<p><b>❓ Error:</b></p>\n<pre><code class=\"language-python\">{message}</code></pre>\n<blockquote expandable><b>🪐 Full traceback</b>\n<pre><code class=\"language-python\">{message}</code></pre></blockquote>"
+            );
+            account.tg.send_html(peer, html, reply_to, true).await?;
+        } else {
+            pending.push_str(&entry.format_line());
+            pending.push('\n');
+        }
+    }
+    if !pending.is_empty() {
+        send_code_chunks(account, peer, reply_to, &pending).await?;
+    }
+    Ok(())
+}
+
+async fn send_code_chunks(
+    account: &crate::runtime::AccountRuntime,
+    peer: sheo_tl::PeerRef,
+    reply_to: Option<i32>,
+    logs: &str,
+) -> anyhow::Result<()> {
+    let chunks: Vec<String> = logs
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(3500)
+        .map(|chunk| chunk.iter().collect::<String>())
+        .collect();
+    for chunk in chunks {
+        let html = format!("<code>{}</code>", escape_html(&chunk));
+        account.tg.send_html(peer, html, reply_to, true).await?;
+    }
+    Ok(())
+}
+
 impl TestModule {
     async fn logs(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
@@ -218,28 +269,9 @@ impl TestModule {
             return ctx.account.answer_html(ctx, html, true).await;
         }
 
-        let logs = entries
-            .iter()
-            .map(log_buffer::LogEntry::format_line)
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        // Heroku sends logs to the service topic as HTML <code> chunks (not as a file).
-        let raw_chunks: Vec<String> = logs
-            .chars()
-            .collect::<Vec<_>>()
-            .chunks(3500)
-            .map(|chunk| chunk.iter().collect::<String>())
-            .collect();
         match crate::forums::logs_topic(&ctx.account).await {
             Ok((topic_peer, topic_id)) => {
-                for chunk in &raw_chunks {
-                    let html = format!("<code>{}</code>", escape_html(chunk));
-                    ctx.account
-                        .tg
-                        .send_html(topic_peer, html, Some(topic_id), true)
-                        .await?;
-                }
+                send_log_entries(&ctx.account, topic_peer, Some(topic_id), &entries).await?;
                 let confirmation = ctx.account.sanitize_text(hk_test(lang, "logs_sent_topic"));
                 let html = format!("<p>{}</p>", escape_html(&confirmation));
                 ctx.account.answer_html(ctx, html, true).await?;
@@ -247,13 +279,7 @@ impl TestModule {
             Err(err) => {
                 tracing::warn!("logs: cannot use service forum topic, falling back to chat: {err:#}");
                 let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-                for chunk in &raw_chunks {
-                    let html = format!("<code>{}</code>", escape_html(chunk));
-                    ctx.account
-                        .tg
-                        .send_html(ctx.peer, html, reply_to, false)
-                        .await?;
-                }
+                send_log_entries(&ctx.account, ctx.peer, reply_to, &entries).await?;
             }
         }
         Ok(())

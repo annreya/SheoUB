@@ -1,4 +1,4 @@
-﻿"""Message proxy handed to Heroku modules."""
+"""Message proxy handed to Heroku modules."""
 
 import asyncio
 
@@ -20,6 +20,7 @@ class Message:
         self.sender_id = int(data.get("sender_id") or 0)
         self.text = data.get("text") or ""
         self.raw_text = self.text
+        self.message = self.text
         self.args_raw = ""
         self.is_private = bool(data.get("is_private"))
         self.out = True
@@ -47,6 +48,7 @@ class Message:
         result = await asyncio.to_thread(utils.bridge_call, "edit_message", {"chat_id": self.chat_id, "message_id": self.id, "text": str(text)})
         self.text = str(text)
         self.raw_text = self.text
+        self.message = self.text
         if result is not None and getattr(result, "text", None) is not None:
             self.text = str(result.text)
             self.raw_text = self.text

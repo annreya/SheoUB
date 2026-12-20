@@ -197,3 +197,61 @@ def get_ram_usage(*args, **kwargs):
 
 def is_up_to_date(*args, **kwargs):
     return True
+
+def _serialize_action(action):
+    if isinstance(action, dict):
+        if action.get("action") == "close":
+            return {"type": "close"}
+        if action.get("action") == "delete" or action.get("action") == "close_notify":
+            return {"type": "delete"}
+        if action.get("url"):
+            return {"type": "url", "url": str(action["url"])}
+        if action.get("switch_inline_query") is not None:
+            return {"type": "switch_inline", "query": str(action.get("switch_inline_query") or "")}
+    return None
+
+
+def serialize_buttons(reply_markup):
+    """Converts Heroku reply_markup (list of rows of dicts) to JSON for Rust."""
+    if not reply_markup:
+        return []
+    rows = []
+    if isinstance(reply_markup, dict):
+        rows = [reply_markup]
+    else:
+        for row in reply_markup:
+            if isinstance(row, dict):
+                row = [row]
+            rows.append(list(row or []))
+    out = []
+    for row in rows:
+        cells = []
+        for cell in row:
+            if not isinstance(cell, dict):
+                continue
+            text = str(cell.get("text") or "")
+            callback = cell.get("callback")
+            if callback is not None:
+                name = getattr(callback, "__name__", None) if not isinstance(callback, str) else callback
+                if not name:
+                    name = type(callback).__name__
+                args = cell.get("args") or cell.get("kwargs") or []
+                if isinstance(args, dict):
+                    args = [args]
+                cells.append({
+                    "type": "callback",
+                    "text": text[:60],
+                    "callback": name,
+                    "args": list(args),
+                })
+                continue
+            action = _serialize_action(cell)
+            if action:
+                cells.append({"type": "action", "text": text[:60], **action})
+                continue
+            if cell.get("url"):
+                cells.append({"type": "url", "text": text[:60], "url": str(cell["url"])})
+                continue
+        if cells:
+            out.append(cells)
+    return out
