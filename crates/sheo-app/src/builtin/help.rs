@@ -322,6 +322,38 @@ fn module_button(
     )
 }
 
+fn module_table_row(
+    entry: &ModEntry,
+    prefix: &str,
+    scope: i64,
+    page: usize,
+    filter: HelpFilter,
+) -> String {
+    let btn = inline_module_button(entry, prefix, scope, page, filter);
+    let names = command_names(entry, prefix);
+    let commands_html = if names.is_empty() {
+        "—".to_string()
+    } else {
+        let items = names
+            .iter()
+            .map(|n| format!("<code>{}</code>", esc(&strip_cmd_suffix(n))))
+            .collect::<Vec<_>>();
+        let mut lines = String::new();
+        for chunk in items.chunks(4) {
+            if !lines.is_empty() {
+                lines.push_str("<br>");
+            }
+            lines.push_str(&chunk.join(" · "));
+        }
+        if commands_layout(entry, prefix) == CommandsLayout::Expanded {
+            format!("<blockquote expandable>{lines}</blockquote>")
+        } else {
+            format!("<blockquote>{lines}</blockquote>")
+        }
+    };
+    format!("<tr><td>{btn}</td><td>{commands_html}</td></tr>\n")
+}
+
 /// Renders the Rich Message help article for the chat `scope` and `page`.
 ///
 /// Supports Heroku's `.help` flags: `-f` shows hidden modules, `-c` only built-in
@@ -378,24 +410,11 @@ fn render_home(
             esc(&hk(lang, "help", "rich_core")),
             core_total
         ));
+        html.push_str("<table compact>\n");
         for entry in &core {
-            if commands_layout(entry, &prefix) == CommandsLayout::Expanded {
-                let button = module_button(entry, &prefix, scope, 0, filter);
-                html.push_str(&rich_button_row(std::slice::from_ref(&button)));
-                html.push('\n');
-                if let Some(quote) = module_commands_quote(entry, &prefix) {
-                    html.push_str(&quote);
-                }
-            } else {
-                let btn = inline_module_button(entry, &prefix, scope, 0, filter);
-                let cmds = commands_line_html(entry, &prefix);
-                if cmds.is_empty() {
-                    html.push_str(&format!("<p>{btn}</p>\n"));
-                } else {
-                    html.push_str(&format!("<p>{btn} — {cmds}</p>\n"));
-                }
-            }
+            html.push_str(&module_table_row(entry, &prefix, scope, 0, filter));
         }
+        html.push_str("</table>\n");
         html.push_str("</details>\n");
     }
     if !loaded.is_empty() {
@@ -404,24 +423,11 @@ fn render_home(
             esc(&hk(lang, "help", "rich_modules")),
             loaded_total
         ));
+        html.push_str("<table compact>\n");
         for entry in &loaded {
-            if commands_layout(entry, &prefix) == CommandsLayout::Expanded {
-                let button = module_button(entry, &prefix, scope, 0, filter);
-                html.push_str(&rich_button_row(std::slice::from_ref(&button)));
-                html.push('\n');
-                if let Some(quote) = module_commands_quote(entry, &prefix) {
-                    html.push_str(&quote);
-                }
-            } else {
-                let btn = inline_module_button(entry, &prefix, scope, 0, filter);
-                let cmds = commands_line_html(entry, &prefix);
-                if cmds.is_empty() {
-                    html.push_str(&format!("<p>{btn}</p>\n"));
-                } else {
-                    html.push_str(&format!("<p>{btn} — {cmds}</p>\n"));
-                }
-            }
+            html.push_str(&module_table_row(entry, &prefix, scope, 0, filter));
         }
+        html.push_str("</table>\n");
         html.push_str("</details>\n");
     }
     if core.is_empty() && loaded.is_empty() {

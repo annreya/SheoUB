@@ -271,7 +271,44 @@ class ClientStub:
         return sent
 
     async def send_file(self, entity, file=None, **kwargs):
-        return await self.send_message(entity, "", **kwargs)
+        chat_id = int(getattr(entity, "id", entity) or 0)
+        docs = list(file) if isinstance(file, (list, tuple)) else [file]
+        last = None
+        for doc in docs:
+            if doc is None:
+                continue
+            payload = utils.serialize_document(doc)
+            reply_to = kwargs.get("reply_to")
+            result = await asyncio.to_thread(
+                utils.bridge_call,
+                "send_file",
+                {
+                    "chat_id": chat_id,
+                    "document": payload,
+                    "caption": kwargs.get("caption") or "",
+                    "reply_to": int(reply_to) if isinstance(reply_to, (int, float)) else None,
+                },
+            )
+            last = types.Message({
+                "id": int(getattr(result, "id", 0) or 0),
+                "chat_id": chat_id,
+                "sender_id": 0,
+                "text": "",
+                "is_private": chat_id > 0,
+            })
+            last.client = self
+        if last is None:
+            return await self.send_message(entity, "", **kwargs)
+        return last
+
+    async def inline_query(self, bot, query, **kwargs):
+        payload = {
+            "bot": str(bot or "").lstrip("@"),
+            "query": "" if query is None else str(query),
+            "limit": 50,
+        }
+        result = await asyncio.to_thread(utils.bridge_call, "inline_query", payload)
+        return list(result) if isinstance(result, (list, tuple)) else []
 
     async def get_messages(self, *args, **kwargs):
         raise RuntimeError("client.get_messages is not supported by SheoUB's Python host yet")

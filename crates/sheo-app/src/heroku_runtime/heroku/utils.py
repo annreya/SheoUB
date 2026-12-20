@@ -34,10 +34,43 @@ def wrap_result(value):
     except Exception:
         return value
     if isinstance(value, dict):
-        return hk_types.Entity(**{key: wrap_result(item) for key, item in value.items()})
+        fields = {key: wrap_result(item) for key, item in value.items() if key != "_"}
+        name = value.get("_")
+        if isinstance(name, str) and name:
+            cls = getattr(hk_types, name)
+            return cls(**fields)
+        return hk_types.Entity(**fields)
     if isinstance(value, list):
         return [wrap_result(item) for item in value]
     return value
+
+
+def serialize_document(doc):
+    if doc is None:
+        return None
+    if isinstance(doc, dict):
+        return doc
+    out = {}
+    for key in ("id", "access_hash", "file_reference", "mime_type", "size", "dc_id"):
+        out[key] = getattr(doc, key, None)
+    attrs = []
+    for attr in getattr(doc, "attributes", None) or []:
+        name = type(attr).__name__
+        if name == "DocumentAttributeAudio" or hasattr(attr, "duration"):
+            attrs.append({
+                "_": "DocumentAttributeAudio",
+                "duration": int(getattr(attr, "duration", 0) or 0),
+                "voice": bool(getattr(attr, "voice", False)),
+                "title": getattr(attr, "title", None),
+                "performer": getattr(attr, "performer", None),
+            })
+        elif name == "DocumentAttributeFilename" or hasattr(attr, "file_name"):
+            attrs.append({
+                "_": "DocumentAttributeFilename",
+                "file_name": str(getattr(attr, "file_name", "audio") or "audio"),
+            })
+    out["attributes"] = attrs
+    return out
 
 
 def _make_error(error):

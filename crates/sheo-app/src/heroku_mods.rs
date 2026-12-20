@@ -1,4 +1,4 @@
-//! Heroku (Python) module compatibility.
+﻿//! Heroku (Python) module compatibility.
 //!
 //! `.py` modules written for the reference Python userbot are discovered in
 //! `<data>/heroku_modules/`. Their metadata (module name, description, commands, aliases)
@@ -1184,6 +1184,149 @@ fn build_inline_html(
     Ok(html)
 }
 
+
+fn document_to_json(doc: &tl::enums::Document) -> Value {
+    let mut out = serde_json::Map::new();
+    if let tl::enums::Document::Document(d) = doc {
+        out.insert("id".into(), json!(d.id));
+        out.insert("access_hash".into(), json!(d.access_hash));
+        out.insert("file_reference".into(), json!(hex_encode(&d.file_reference)));
+        out.insert("mime_type".into(), json!(d.mime_type));
+        out.insert("size".into(), json!(d.size));
+        out.insert("dc_id".into(), json!(d.dc_id));
+        let attrs: Vec<Value> = d
+            .attributes
+            .iter()
+            .map(|attr| match attr {
+                tl::enums::DocumentAttribute::Audio(a) => json!({
+                    "_": "DocumentAttributeAudio",
+                    "duration": a.duration,
+                    "voice": a.voice,
+                    "title": a.title,
+                    "performer": a.performer,
+                }),
+                tl::enums::DocumentAttribute::Filename(f) => json!({
+                    "_": "DocumentAttributeFilename",
+                    "file_name": f.file_name,
+                }),
+                _ => json!({}),
+            })
+            .collect();
+        out.insert("attributes".into(), Value::Array(attrs));
+    }
+    Value::Object(out)
+}
+
+fn inline_result_to_json(raw: &tl::enums::BotInlineResult) -> Value {
+    let (id, title, description, send) = match raw {
+        tl::enums::BotInlineResult::Result(r) => (
+            r.id.clone(),
+            r.title.clone(),
+            r.description.clone(),
+            r.send_message.clone(),
+        ),
+        tl::enums::BotInlineResult::BotInlineMediaResult(r) => (
+            r.id.clone(),
+            r.title.clone(),
+            r.description.clone(),
+            r.send_message.clone(),
+        ),
+    };
+    let mut result = json!({"type": "article", "id": id, "title": title, "description": description});
+    if let tl::enums::BotInlineResult::BotInlineMediaResult(r) = raw {
+        if let Some(doc) = &r.document {
+            result["document"] = document_to_json(doc);
+        }
+    }
+    result["send_message"] = match &send {
+        tl::enums::BotInlineMessage::MediaAuto(m) => json!({"_": "BotInlineMessageMediaAuto", "message": m.message}),
+        tl::enums::BotInlineMessage::Text(m) => json!({"_": "BotInlineMessageText", "message": m.message}),
+        _ => json!({"_": "BotInlineMessageText", "message": ""}),
+    };
+    json!({"type": "inline", "result": result})
+}
+
+async fn send_document_by_ref(
+    account: &Arc<AccountRuntime>,
+    peer: PeerRef,
+    doc: &serde_json::Map<String, Value>,
+    caption: String,
+    reply_to: Option<i32>,
+) -> Result<Value, CallError> {
+    let id = doc.get("id").and_then(Value::as_i64).unwrap_or(0);
+    let access_hash = doc.get("access_hash").and_then(Value::as_i64).unwrap_or(0);
+    let file_reference = doc
+        .get("file_reference")
+        .and_then(Value::as_str)
+        .map(hex_decode)
+        .unwrap_or_default();
+    let mime_type = doc.get("mime_type").and_then(Value::as_str).unwrap_or("audio/mpeg").to_string();
+    let size = doc.get("size").and_then(Value::as_i64).unwrap_or(0);
+    let dc_id = doc.get("dc_id").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let mut attributes: Vec<tl::enums::DocumentAttribute> = Vec::new();
+    if let Some(items) = doc.get("attributes").and_then(Value::as_array) {
+        for item in items {
+            match item.get("_").and_then(Value::as_str).unwrap_or("") {
+                "DocumentAttributeAudio" => attributes.push(tl::enums::DocumentAttribute::Audio(tl::types::DocumentAttributeAudio {
+                    voice: item.get("voice").and_then(Value::as_bool).unwrap_or(false),
+                    duration: item.get("duration").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    title: item.get("title").and_then(Value::as_str).map(str::to_string),
+                    performer: item.get("performer").and_then(Value::as_str).map(str::to_string),
+                    waveform: None,
+                })),
+                "DocumentAttributeFilename" => attributes.push(tl::enums::DocumentAttribute::Filename(tl::types::DocumentAttributeFilename {
+                    file_name: item.get("file_name").and_then(Value::as_str).unwrap_or("audio").to_string(),
+                })),
+                _ => {}
+            }
+        }
+    }
+    let input_document = tl::enums::InputDocument::Document(tl::types::InputDocument {
+        id,
+        access_hash,
+        file_reference: file_reference.clone(),
+    });
+    let media = tl::enums::InputMedia::Document(tl::types::InputMediaDocument {
+        spoiler: false,
+        id: input_document,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+        query: None,
+    });
+    let mut message = grammers_client::message::InputMessage::new().text(caption.clone()).reply_to(reply_to);
+    message = message.media(media);
+    let sent = account
+        .tg
+        .client
+        .send_message(peer, message)
+        .await
+        .map_err(|err| CallError::rpc(err.to_string()))?;
+    Ok(json!({"id": sent.id(), "chat_id": 0, "text": caption}))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn hex_decode(value: &str) -> Vec<u8> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        let hi = (bytes[i] as char).to_digit(16).unwrap_or(0);
+        let lo = (bytes[i + 1] as char).to_digit(16).unwrap_or(0);
+        out.push(((hi << 4) | lo) as u8);
+        i += 2;
+    }
+    out
+}
+
 async fn handle_call(
     account: &Arc<AccountRuntime>,
     module: &HModule,
@@ -1194,6 +1337,46 @@ async fn handle_call(
     match method {
         "get_entity" | "resolve_username" => get_entity_call(account, params).await,
         "rpc" => rpc_call(account, params).await,
+        "inline_query" => {
+            let bot_username = params.get("bot").and_then(Value::as_str).unwrap_or("").trim().trim_start_matches('@').to_string();
+            let query = params.get("query").and_then(Value::as_str).unwrap_or("").to_string();
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+            if bot_username.is_empty() {
+                return Ok(json!([]));
+            }
+            let peer = params.get("peer_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
+            let Some(bot_peer) = account.tg.resolve_username(&bot_username).await.map_err(|err| CallError::rpc(err.to_string()))? else {
+                return Ok(json!([]));
+            };
+            let mut iter = account.tg.client.inline_query(bot_peer, query.as_str());
+            if let Ok(peer_ref) = peer_for_chat(account, event, peer).await {
+                iter = iter.peer(peer_ref);
+            }
+            let mut out: Vec<Value> = Vec::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while out.len() < limit {
+                let next = match tokio::time::timeout_at(deadline, iter.next()).await {
+                    Ok(Ok(Some(item))) => item,
+                    Ok(Ok(None)) => break,
+                    Ok(Err(err)) => return Err(CallError::rpc(err.to_string())),
+                    Err(_) => break,
+                };
+                out.push(inline_result_to_json(&next.raw));
+            }
+            Ok(Value::Array(out))
+        }
+        "send_file" => {
+            let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
+            let peer = peer_for_chat(account, event, chat_id).await?;
+            let document = params.get("document").cloned().unwrap_or(Value::Null);
+            let caption = params.get("caption").and_then(Value::as_str).unwrap_or("").to_string();
+            let reply_to = params.get("reply_to").and_then(Value::as_i64).map(|v| v as i32);
+            if let Some(doc) = document.as_object() {
+                let sent = send_document_by_ref(account, peer, doc, caption, reply_to).await?;
+                return Ok(sent);
+            }
+            Err(CallError::new("ValueError", "document is required"))
+        }
         "inline_form" => {
             let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
             let peer = peer_for_chat(account, event, chat_id).await?;
