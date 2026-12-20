@@ -334,22 +334,11 @@ fn module_table_row(
     let commands_html = if names.is_empty() {
         "—".to_string()
     } else {
-        let items = names
+        names
             .iter()
-            .map(|n| format!("<code>{}</code>", esc(&strip_cmd_suffix(n))))
-            .collect::<Vec<_>>();
-        let mut lines = String::new();
-        for chunk in items.chunks(4) {
-            if !lines.is_empty() {
-                lines.push_str("<br>");
-            }
-            lines.push_str(&chunk.join(" · "));
-        }
-        if commands_layout(entry, prefix) == CommandsLayout::Expanded {
-            format!("<blockquote expandable>{lines}</blockquote>")
-        } else {
-            format!("<blockquote>{lines}</blockquote>")
-        }
+            .map(|n| format!("<blockquote><code>{}</code></blockquote>", esc(&strip_cmd_suffix(n))))
+            .collect::<Vec<_>>()
+            .join("")
     };
     format!("<tr><td align=\"left\" valign=\"top\">{btn}</td><td align=\"left\" valign=\"top\">{commands_html}</td></tr>\n")
 }
@@ -493,23 +482,24 @@ fn render_module(
             esc(&t(lang, "help.ui_no_commands"))
         ));
     } else {
-        let mut lines = String::new();
+        let mut total_chars = 0usize;
         for (command, description) in &entry.commands {
-            if lines.chars().count() > 24000 {
-                lines.push_str("<br>…");
+            if total_chars > 24000 {
+                html.push_str("<blockquote>…</blockquote>\n");
                 break;
-            }
-            if !lines.is_empty() {
-                lines.push_str("<br>");
             }
             let desc = if description.is_empty() {
                 undoc.clone()
             } else {
                 esc(description)
             };
-            lines.push_str(&format!("<code>{}</code> — {desc}", esc(command)));
+            let line = format!(
+                "<blockquote><code>{}</code> — {desc}</blockquote>\n",
+                esc(&strip_cmd_suffix(command))
+            );
+            total_chars += sheo_core::util::html_to_plain(&line).chars().count();
+            html.push_str(&line);
         }
-        html.push_str(&format!("<blockquote expandable>{lines}</blockquote>\n"));
     }
     html.push_str("</details>\n");
 

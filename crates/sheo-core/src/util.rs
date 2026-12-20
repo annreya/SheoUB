@@ -335,24 +335,28 @@ pub fn strip_emojis(input: &str) -> String {
     out.trim().to_string()
 }
 
-/// Removes emoji and custom `<tg-emoji>` tags from HTML.
+/// Replaces premium-only custom emoji tags with their regular emoji fallback.
+/// Regular emoji are allowed for non-premium accounts and must stay visible.
 pub fn strip_emojis_html(html: &str) -> String {
     let mut cleaned = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(start) = rest.find("<tg-emoji") {
         cleaned.push_str(&rest[..start]);
         let after = &rest[start..];
-        if let Some(end) = after.find("</tg-emoji>") {
-            rest = &after[end + "</tg-emoji>".len()..];
-        } else if let Some(end) = after.find('>') {
-            rest = &after[end + 1..];
+        if let Some(open_end) = after.find('>') {
+            let inner_start = open_end + 1;
+            if let Some(close_rel) = after[inner_start..].find("</tg-emoji>") {
+                cleaned.push_str(&after[inner_start..inner_start + close_rel]);
+                rest = &after[inner_start + close_rel + "</tg-emoji>".len()..];
+                continue;
+            }
+            rest = &after[inner_start..];
         } else {
             rest = "";
         }
     }
     cleaned.push_str(rest);
-    let cleaned = cleaned.replace("【】", "");
-    strip_emojis(&cleaned)
+    cleaned
 }
 
 #[cfg(test)]
@@ -414,11 +418,11 @@ mod tests {
         assert_eq!(strip_emojis("⌘ ◦ • →"), "⌘ ◦ • →");
         assert_eq!(
             strip_emojis_html("<p>😎 <b>Готово</b></p>"),
-            "<p><b>Готово</b></p>"
+            "<p>😎 <b>Готово</b></p>"
         );
         assert_eq!(
             strip_emojis_html("<tg-emoji emoji-id=1>😎</tg-emoji> <b>Текст</b>"),
-            "<b>Текст</b>"
+            "😎 <b>Текст</b>"
         );
     }
 

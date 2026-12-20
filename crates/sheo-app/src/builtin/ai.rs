@@ -36,7 +36,7 @@ impl Module for AiModule {
         }
         let prompt = ctx.args.trim();
         if prompt.is_empty() {
-            let html = "<b>ИИ-помощник</b>\nНапиши вопрос после команды: <code>.ai что умеет этот модуль?</code>\n\nПо умолчанию используется локальный ИИ — <code>http://127.0.0.1:11434/v1</code>, модель <code>qwen2.5-0.5b-instruct</code>.\n\nМожно подключить бесплатный API (ключ выдаётся бесплатно):\n• OpenRouter — <code>https://openrouter.ai/api/v1</code>, модель с суффиксом <code>:free</code>\n• Groq — <code>https://api.groq.com/openai/v1</code>, например <code>llama-3.3-70b-versatile</code>\n• Google AI Studio — <code>https://generativelanguage.googleapis.com/v1beta/openai</code>, модель <code>gemini-2.0-flash</code>\n\nВсе настройки — в <code>.cfg ai</code>.";
+            let html = "<b>ИИ-помощник</b>\nНапиши вопрос после команды: <code>.ai что умеет этот модуль?</code>\n\nПо умолчанию используется локальный ИИ — <code>http://127.0.0.1:11434/v1</code>, модель <code>qwen2.5-1.5b-instruct</code>.\n\nМожно подключить бесплатный API (ключ выдаётся бесплатно):\n• OpenRouter — <code>https://openrouter.ai/api/v1</code>, модель с суффиксом <code>:free</code>\n• Groq — <code>https://api.groq.com/openai/v1</code>, например <code>llama-3.3-70b-versatile</code>\n• Google AI Studio — <code>https://generativelanguage.googleapis.com/v1beta/openai</code>, модель <code>gemini-2.0-flash</code>\n\nВсе настройки — в <code>.cfg ai</code>.";
             return answer_html(ctx, html.to_string()).await;
         }
         if resolve_ai(&ctx.account).is_none() {
@@ -45,7 +45,7 @@ impl Module for AiModule {
         }
         match request_chat(
             &ctx.account,
-            "Ты — полезный ассистент пользователя Telegram-юзeрбота SheoUB. Отвечай кратко и по делу на языке пользователя.",
+            "Ты — умный и точный ассистент пользователя Telegram-юзбота SheoUB. Отвечай по делу, на языке пользователя; если не уверен — честно скажи. Не выдумывай API и факты.",
             prompt,
             1200,
         )
@@ -164,7 +164,7 @@ fn resolve_ai(account: &Arc<crate::runtime::AccountRuntime>) -> Option<AiSetting
         .or_else(|| std::env::var("GEMINI_MODEL").ok().filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| {
             if is_local_endpoint(&base) {
-                "qwen2.5-0.5b-instruct".to_string()
+                "qwen2.5-1.5b-instruct".to_string()
             } else if endpoint.contains("deepseek.com") {
                 "deepseek-chat".to_string()
             } else if endpoint.contains("openrouter.ai") {
@@ -207,7 +207,7 @@ async fn request_chat(
             {"role": "system", "content": system},
             {"role": "user", "content": user}
         ],
-        "temperature": 0.1,
+        "temperature": 0.05,
         "max_tokens": max_tokens,
         "stream": false
     });
@@ -271,7 +271,7 @@ async fn review_code(account: &Arc<crate::runtime::AccountRuntime>, source: &str
 Проанализируй код модуля на вредоносное поведение: кража сессий/токенов/паролей/файлов пользователя, отправка данных на сторонние серверы, \
 обфусцированный код и exec/eval, скачивание и запуск внешнего кода, массовая рассылка/спам, самораспространение, удаление или шифрование файлов, \
 майнинг, скрытая слежка, обход разрешений. Не проверяй синтаксис и не сообщай об ошибках кода — это делает компилятор. \
-Ответь СТРОГО одним JSON без markdown: {\"malicious\": true или false, \"reason\": \"краткая причина на русском\", \"errors\": \"\"}.";
+Верни СТРОГО валидный JSON без markdown и без комментариев: {\"malicious\": true или false, \"reason\": \"краткая причина на русском\", \"errors\": \"\"}. Если вредоносного поведения нет — malicious=false, reason пустая строка.";
     let user = format!("Файл: {file_name}\n\n```python\n{truncated}\n```");
     let response = request_chat(account, system, &user, 700).await?;
     let (malicious, reason, errors) = parse_review(&response);

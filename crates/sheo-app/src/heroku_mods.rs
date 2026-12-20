@@ -1482,20 +1482,30 @@ async fn handle_call(
             let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
             let peer = peer_for_chat(account, event, chat_id).await?;
             let raw_text = params.get("text").and_then(Value::as_str).unwrap_or("");
-            let text = account.sanitize_text(html_to_plain_local(raw_text));
             let reply_to = params
                 .get("reply_to")
                 .and_then(Value::as_i64)
                 .map(|value| value as i32);
-            let sent = account
-                .tg
-                .send_text(peer, text.clone(), reply_to, false)
-                .await
-                .map_err(|err| CallError::rpc(err.to_string()))?;
+            let looks_like_html = raw_text.contains('<') && raw_text.contains('>');
+            let sent = if looks_like_html {
+                let html = account.sanitize_html(raw_text.to_string());
+                account
+                    .tg
+                    .send_html(peer, html, reply_to, false)
+                    .await
+                    .map_err(|err| CallError::rpc(err.to_string()))?
+            } else {
+                let text = account.sanitize_text(raw_text.to_string());
+                account
+                    .tg
+                    .send_text(peer, text, reply_to, false)
+                    .await
+                    .map_err(|err| CallError::rpc(err.to_string()))?
+            };
             Ok(json!({
                 "id": sent.id(),
                 "chat_id": chat_id,
-                "text": text,
+                "text": raw_text,
             }))
         }
         "edit_message" => {
@@ -1506,9 +1516,16 @@ async fn handle_call(
                 .ok_or_else(|| CallError::new("ValueError", "message_id is required"))?;
             let peer = peer_for_chat(account, event, chat_id).await?;
             let raw_text = params.get("text").and_then(Value::as_str).unwrap_or("");
-            let text = account.sanitize_text(html_to_plain_local(raw_text));
             let target_id = message_id as i32;
-            match account.tg.edit_text(peer, target_id, text.clone()).await {
+            let looks_like_html = raw_text.contains('<') && raw_text.contains('>');
+            let edit_result = if looks_like_html {
+                let html = account.sanitize_html(raw_text.to_string());
+                account.tg.edit_html(peer, target_id, html).await
+            } else {
+                let text = account.sanitize_text(raw_text.to_string());
+                account.tg.edit_text(peer, target_id, text).await
+            };
+            match edit_result {
                 Ok(()) => {
                     account.mark_ignored_edit(chat_id, target_id);
                 }
@@ -1519,7 +1536,7 @@ async fn handle_call(
                     }
                 }
             }
-            Ok(json!({"id": message_id, "text": text}))
+            Ok(json!({"id": message_id, "text": raw_text}))
         }
         "delete_message" => {
             let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);

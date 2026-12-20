@@ -68,7 +68,7 @@ static MODULES: &[Mod] = &[
             Opt {
                 id: "model",
                 label: ("Модель", "Model"),
-                doc: ("Название модели. Например: qwen2.5-0.5b-instruct или gpt-4o-mini", "Model name, e.g. qwen2.5-0.5b-instruct or gpt-4o-mini"),
+                doc: ("Название модели. Например: qwen2.5-1.5b-instruct или gpt-4o-mini", "Model name, e.g. qwen2.5-1.5b-instruct or gpt-4o-mini"),
                 kind: Kind::OptionalText,
             },
             Opt {
