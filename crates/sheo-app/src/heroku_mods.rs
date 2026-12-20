@@ -518,12 +518,41 @@ pub struct HerokuEvent {
     pub prefix: String,
 }
 
+fn venv_python(root: &Path) -> Option<PathBuf> {
+    for relative in [
+        "venv/Scripts/python.exe",
+        "venv/bin/python",
+        ".venv/Scripts/python.exe",
+        ".venv/bin/python",
+    ] {
+        let candidate = root.join(relative);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn find_python() -> Option<PathBuf> {
     if let Ok(value) = std::env::var("SHEO_PYTHON") {
         let path = PathBuf::from(value.trim());
         if path.is_file() {
             return Some(path);
         }
+    }
+    if let Ok(value) = std::env::var("SHEO_VENV") {
+        let root = PathBuf::from(value.trim());
+        if let Some(path) = venv_python(&root) {
+            return Some(path);
+        }
+        let direct = PathBuf::from(value.trim());
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    let data_root = sheo_core::AppPaths::resolve().root;
+    if let Some(path) = venv_python(&data_root) {
+        return Some(path);
     }
     for name in ["python", "python3"] {
         if let Ok(status) = std::process::Command::new(name)
@@ -580,6 +609,7 @@ pub async fn install_requirements(requirements: &[String]) -> anyhow::Result<()>
         anyhow::bail!("python is not installed");
     };
     let mut cmd = tokio::process::Command::new(python);
+    cmd.env("GIT_PYTHON_REFRESH", "quiet");
     cmd.arg("-m")
         .arg("pip")
         .arg("install")
@@ -656,6 +686,7 @@ pub async fn compile_source(account: &AccountRuntime, source: &str, file_name: &
         "file_name": file_name,
     });
     let mut child = tokio::process::Command::new(python)
+        .env("GIT_PYTHON_REFRESH", "quiet")
         .arg(&host)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -713,6 +744,7 @@ pub async fn check_import(account: &AccountRuntime, module: &HModule) -> ImportC
         "class_name": module.class_name,
     });
     let mut child = match tokio::process::Command::new(python)
+        .env("GIT_PYTHON_REFRESH", "quiet")
         .arg(&host)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1226,6 +1258,7 @@ pub async fn execute(
     });
 
     let mut child = tokio::process::Command::new(python)
+        .env("GIT_PYTHON_REFRESH", "quiet")
         .arg(&host)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

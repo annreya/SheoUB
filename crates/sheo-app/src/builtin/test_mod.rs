@@ -1,7 +1,7 @@
 ﻿//! `.logs` and `.clearlogs` ported from the reference userbot's test module.
 
 use async_trait::async_trait;
-use sheo_core::util::{apply_template, escape_html, fill_placeholders, html_to_plain};
+use sheo_core::util::{apply_template, escape_html, fill_placeholders};
 use sheo_core::{Lang, Permission, t};
 
 use crate::heroku_mods;
@@ -224,27 +224,22 @@ impl TestModule {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let logs_dir = ctx.account.paths.root.join("logs");
-        std::fs::create_dir_all(&logs_dir)?;
-        let path = logs_dir.join("sheo-logs.txt");
-        std::fs::write(&path, format!("{logs}\n").as_bytes())?;
-
-        let version = env!("CARGO_PKG_VERSION");
-        let parts: Vec<&str> = version.split('.').collect();
-        let major = parts.first().copied().unwrap_or("0");
-        let minor = parts.get(1).copied().unwrap_or("0");
-        let patch = parts.get(2).copied().unwrap_or("0");
-        let caption_html = fill_placeholders(
-            &hk_test(lang, "logs_caption"),
-            &[&escape_html(&named_level), major, minor, patch, ""],
-        );
-        let caption = ctx.account.sanitize_text(html_to_plain(&caption_html));
+        // Heroku sends logs to the service topic as HTML <code> chunks (not as a file).
+        let raw_chunks: Vec<String> = logs
+            .chars()
+            .collect::<Vec<_>>()
+            .chunks(3500)
+            .map(|chunk| chunk.iter().collect::<String>())
+            .collect();
         match crate::forums::logs_topic(&ctx.account).await {
             Ok((topic_peer, topic_id)) => {
-                ctx.account
-                    .tg
-                    .send_document(topic_peer, &path, Some(caption), Some(topic_id))
-                    .await?;
+                for chunk in &raw_chunks {
+                    let html = format!("<code>{}</code>", escape_html(chunk));
+                    ctx.account
+                        .tg
+                        .send_html(topic_peer, html, Some(topic_id), true)
+                        .await?;
+                }
                 let confirmation = ctx.account.sanitize_text(hk_test(lang, "logs_sent_topic"));
                 let html = format!("<p>{}</p>", escape_html(&confirmation));
                 ctx.account.answer_html(ctx, html, true).await?;
@@ -252,10 +247,13 @@ impl TestModule {
             Err(err) => {
                 tracing::warn!("logs: cannot use service forum topic, falling back to chat: {err:#}");
                 let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-                ctx.account
-                    .tg
-                    .send_document(ctx.peer, &path, Some(caption), reply_to)
-                    .await?;
+                for chunk in &raw_chunks {
+                    let html = format!("<code>{}</code>", escape_html(chunk));
+                    ctx.account
+                        .tg
+                        .send_html(ctx.peer, html, reply_to, false)
+                        .await?;
+                }
             }
         }
         Ok(())

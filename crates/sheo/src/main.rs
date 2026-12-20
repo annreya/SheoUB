@@ -951,8 +951,8 @@ async fn cmd_selftest(
         ),
         (
             "help",
-            ".cfg help show_preview_in_help false && columns 3",
-            ".cfg help show_preview_in_help reset && columns reset",
+            ".cfg help show_preview_in_help false",
+            ".cfg help show_preview_in_help reset",
         ),
         (
             "info",

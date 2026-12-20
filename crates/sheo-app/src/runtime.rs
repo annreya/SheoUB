@@ -242,22 +242,6 @@ impl AccountRuntime {
         self.user.premium
     }
 
-    /// Number of columns for help module buttons (`help.columns`, default 2).
-    pub fn help_columns(&self) -> usize {
-        let columns = self
-            .store
-            .lock()
-            .ok()
-            .and_then(|store| store.get::<serde_json::Value>("help.columns"))
-            .and_then(|value| match value {
-                serde_json::Value::Number(number) => number.as_u64().map(|n| n as usize),
-                serde_json::Value::String(text) => text.trim().parse::<usize>().ok(),
-                _ => None,
-            })
-            .unwrap_or(2);
-        columns.clamp(1, 4)
-    }
-
     /// Removes emoji from plain text when the account has no Premium.
     pub fn sanitize_text(&self, text: String) -> String {
         if self.user.premium {

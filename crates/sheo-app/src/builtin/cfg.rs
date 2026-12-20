@@ -95,12 +95,6 @@ static MODULES: &[Mod] = &[
                 doc: ("Показывать ссылку на баннер в карточке модуля", "Show a banner link on module cards"),
                 kind: Kind::Bool { default: true },
             },
-            Opt {
-                id: "columns",
-                label: ("Кнопок в ряд", "Buttons per row"),
-                doc: ("Сколько кнопок модулей размещать в одной строке в .help (1-4)", "How many module buttons fit in one .help row (1-4)"),
-                kind: Kind::Choice { default: "2", values: &["1", "2", "3", "4"] },
-            },
         ],
     },
     Mod {

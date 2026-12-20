@@ -59,6 +59,21 @@ pub async fn run_account(
     // Start the inline bot (Bot API polling) for interactive inline-keyboard UI.
     crate::inline_ui::start(Arc::clone(&account)).await;
 
+    // Heroku creates a private forum with a Logs topic as soon as the userbot is connected.
+    {
+        let log_account = Arc::clone(&account);
+        tokio::spawn(async move {
+            match crate::forums::logs_topic(&log_account).await {
+                Ok((_, topic_id)) => {
+                    info!("account {account_id}: logs forum topic ready (topic {topic_id})");
+                }
+                Err(err) => {
+                    warn!("account {account_id}: cannot prepare logs forum topic: {err:#}");
+                }
+            }
+        });
+    }
+
     // Periodic backups (`set_backup_period`).
     crate::builtin::backup::spawn_periodic(Arc::clone(&account));
 

@@ -207,26 +207,24 @@ impl HelpFilter {
     }
 }
 
-fn push_button_rows(html: &mut String, buttons: &[(String, String)], columns: usize) {
-    let columns = columns.max(1);
-    for chunk in buttons.chunks(columns) {
-        html.push_str(&rich_button_row(chunk));
-        html.push('\n');
-    }
-}
-
-
-
 fn is_service(entry: &ModEntry) -> bool {
     entry.heroku.is_none()
 }
 
-fn module_button(
-    entry: &ModEntry,
-    scope: i64,
-    page: usize,
-    filter: HelpFilter,
-) -> (String, String) {
+fn command_names(entry: &ModEntry, prefix: &str) -> Vec<String> {
+    entry
+        .commands
+        .iter()
+        .map(|(command, _)| {
+            command
+                .strip_prefix(prefix)
+                .unwrap_or(command.as_str())
+                .to_string()
+        })
+        .collect()
+}
+
+fn module_label(entry: &ModEntry, prefix: &str) -> String {
     let mut marks = String::new();
     if entry.disabled {
         marks.push_str(" ⛔");
@@ -234,8 +232,29 @@ fn module_button(
     if entry.hidden {
         marks.push_str(" 👁");
     }
+    let names = command_names(entry, prefix);
+    if names.is_empty() {
+        format!("{} {}{}", entry.icon, truncate(&entry.name, 24), marks)
+    } else {
+        format!(
+            "{} {}{}: ( {} )",
+            entry.icon,
+            truncate(&entry.name, 24),
+            marks,
+            names.join(" | ")
+        )
+    }
+}
+
+fn module_button(
+    entry: &ModEntry,
+    prefix: &str,
+    scope: i64,
+    page: usize,
+    filter: HelpFilter,
+) -> (String, String) {
     (
-        format!("{} {}{}", entry.icon, truncate(&entry.name, 24), marks),
+        module_label(entry, prefix),
         format!("h:m:{scope}:{page}{}:{}", filter.suffix(), entry.key),
     )
 }
@@ -252,7 +271,7 @@ fn render_home(
 ) -> String {
     let lang = account.lang();
     let theme = account.theme();
-    let columns = account.help_columns();
+    let prefix = account.prefix();
     let entries = collect_modules(account);
     let hidden_count = entries.iter().filter(|entry| entry.hidden).count();
     let modules_count = entries.len().to_string();
@@ -292,11 +311,11 @@ fn render_home(
     let _ = page;
     let core_buttons: Vec<(String, String)> = core
         .iter()
-        .map(|entry| module_button(entry, scope, 0, filter))
+        .map(|entry| module_button(entry, &prefix, scope, 0, filter))
         .collect();
     let loaded_buttons: Vec<(String, String)> = loaded
         .iter()
-        .map(|entry| module_button(entry, scope, 0, filter))
+        .map(|entry| module_button(entry, &prefix, scope, 0, filter))
         .collect();
 
     if !core_buttons.is_empty() {
@@ -305,7 +324,10 @@ fn render_home(
             esc(&hk(lang, "help", "rich_core")),
             core_total
         ));
-        push_button_rows(&mut html, &core_buttons, columns);
+        for button in &core_buttons {
+            html.push_str(&rich_button_row(std::slice::from_ref(button)));
+            html.push('\n');
+        }
         html.push_str("</details>\n");
     }
     if !loaded_buttons.is_empty() {
@@ -314,7 +336,10 @@ fn render_home(
             esc(&hk(lang, "help", "rich_modules")),
             loaded_total
         ));
-        push_button_rows(&mut html, &loaded_buttons, columns);
+        for button in &loaded_buttons {
+            html.push_str(&rich_button_row(std::slice::from_ref(button)));
+            html.push('\n');
+        }
         html.push_str("</details>\n");
     }
     if core_buttons.is_empty() && loaded_buttons.is_empty() {
@@ -1080,10 +1105,17 @@ impl HelpModule {
                     &[&entries.len().to_string(), &hidden_text],
                 ));
             for entry in visible {
-                page = page.p(format!(
-                    "{} {} — {}",
-                    entry.icon, entry.name, entry.description
-                ));
+                let names = command_names(entry, &prefix);
+                if names.is_empty() {
+                    page = page.p(format!("{} {}", entry.icon, entry.name));
+                } else {
+                    page = page.p(format!(
+                        "{} {}: ( {} )",
+                        entry.icon,
+                        entry.name,
+                        names.join(" | ")
+                    ));
+                }
             }
             return ctx.reply_page(page).await;
         }
