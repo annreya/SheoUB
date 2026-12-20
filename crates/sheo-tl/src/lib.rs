@@ -85,16 +85,22 @@ pub struct TlUser {
     pub first_name: String,
     pub last_name: Option<String>,
     pub phone: Option<String>,
+    pub premium: bool,
 }
 
 impl TlUser {
     pub fn from_grammers(user: &grammers_client::peer::User) -> Self {
+        let premium = match &user.raw {
+            tl::enums::User::User(raw) => raw.premium,
+            tl::enums::User::Empty(_) => false,
+        };
         Self {
             id: user.id().bare_id().unwrap_or_default(),
             username: user.username().map(str::to_string),
             first_name: user.first_name().unwrap_or_default().to_string(),
             last_name: user.last_name().map(str::to_string),
             phone: user.phone().map(str::to_string),
+            premium,
         }
     }
 

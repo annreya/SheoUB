@@ -489,7 +489,10 @@ pub async fn execute(
             .tg
             .send_text(
                 event.peer,
-                "🐍 Для Heroku-модулей нужен Python: установи его или задай SHEO_PYTHON.".to_string(),
+                account.sanitize_text(
+                    "🐍 Для Heroku-модулей нужен Python: установи его или задай SHEO_PYTHON."
+                        .to_string(),
+                ),
                 Some(event.message_id),
                 false,
             )
@@ -564,7 +567,7 @@ pub async fn execute(
             .tg
             .send_text(
                 event.peer,
-                format!("🐍 Heroku-модуль «{}»: {err}", module.name),
+                account.sanitize_text(format!("🐍 Heroku-модуль «{}»: {err}", module.name)),
                 Some(event.message_id),
                 false,
             )
@@ -587,7 +590,9 @@ pub async fn execute(
     if let Some(actions) = response.get("actions").and_then(Value::as_array) {
         for action in actions {
             let kind = action.get("type").and_then(Value::as_str).unwrap_or("");
-            let text = html_to_plain(action.get("text").and_then(Value::as_str).unwrap_or(""));
+            let text = account.sanitize_text(html_to_plain(
+                action.get("text").and_then(Value::as_str).unwrap_or(""),
+            ));
             match kind {
                 "edit" => {
                     if let Err(err) = account.tg.edit_text(peer, event.message_id, text.clone()).await {

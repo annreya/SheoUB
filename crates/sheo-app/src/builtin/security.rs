@@ -38,11 +38,11 @@ impl Module for SecurityModule {
                 .usage("[add|del] <id>"),
             CommandDef::new("owneradd", "cmd.owneradd.desc")
                 .permission(Permission::Owner)
-                .usage("[-f] [-n] <id|@username>"),
+                .usage("[-f] [-n] [-p префикс]... <@юзернейм|ID|ответ>"),
             CommandDef::new("ownerrm", "cmd.ownerrm.desc")
                 .aliases(&["ownerdel"])
                 .permission(Permission::Owner)
-                .usage("<id|@username>"),
+                .usage("<@юзернейм|ID|ответ>"),
             CommandDef::new("ownerlist", "cmd.ownerlist.desc")
                 .aliases(&["owners"])
                 .permission(Permission::Owner),
@@ -191,7 +191,8 @@ impl SecurityModule {
             };
             let url = format!("tg://user?id={id}");
             let mut line = fill_s(&hk_security(lang, "li"), &[&url, &escape_html(&name)]);
-            if let Some(prefixes) = ctx.account.personal_prefixes(id) {
+            let prefixes = ctx.account.prefixes_for(id);
+            if !prefixes.is_empty() {
                 let formatted = format!("<code>{}</code>", escape_html(&format_prefixes(&prefixes)));
                 line.push_str(&format!(
                     " ({})",
@@ -1454,16 +1455,18 @@ fn owner_added_body(account: &AccountRuntime, target: i64, name: &str, prefixes:
 }
 
 async fn edit_article(
+    account: &AccountRuntime,
     api: &BotApi,
     inline_message_id: Option<&str>,
     chat_id: Option<i64>,
     message_id: Option<i64>,
     html: &str,
 ) -> anyhow::Result<()> {
+    let html = account.sanitize_html(html.to_string());
     if let Some(inline_message_id) = inline_message_id {
-        api.edit_rich_inline_message(inline_message_id, html).await?;
+        api.edit_rich_inline_message(inline_message_id, &html).await?;
     } else if let (Some(chat_id), Some(message_id)) = (chat_id, message_id) {
-        api.edit_rich_message(chat_id, message_id, html).await?;
+        api.edit_rich_message(chat_id, message_id, &html).await?;
     } else {
         anyhow::bail!("callback query has no editable message");
     }
@@ -1496,7 +1499,7 @@ pub async fn handle_callback(
     match (act, action) {
         ("owner_add", "cancel") => {
             let html = format!("<p>{}</p>", hk_security(lang, "cancel"));
-            edit_article(api, inline_message_id, chat_id, message_id, &html).await?;
+            edit_article(account, api, inline_message_id, chat_id, message_id, &html).await?;
             api.answer_callback(cb_id, "", false).await;
         }
         ("owner_add", "ok") => {
@@ -1527,8 +1530,7 @@ pub async fn handle_callback(
                         ("prefix", &account.prefix()),
                     ],
                 );
-                edit_article(
-                    api,
+                edit_article(account, api,
                     inline_message_id,
                     chat_id,
                     message_id,
@@ -1574,13 +1576,13 @@ pub async fn handle_callback(
                 text.push('\n');
                 text
             };
-            edit_article(api, inline_message_id, chat_id, message_id, &html).await?;
+            edit_article(account, api, inline_message_id, chat_id, message_id, &html).await?;
             api.answer_callback(cb_id, "", false).await;
         }
         ("nonick_prompt", "skip") => {
             let base = payload.get("base_html").and_then(Value::as_str).unwrap_or("");
             let html = format!("<p>{base}</p>");
-            edit_article(api, inline_message_id, chat_id, message_id, &html).await?;
+            edit_article(account, api, inline_message_id, chat_id, message_id, &html).await?;
             api.answer_callback(cb_id, "", false).await;
         }
         ("nonick_prompt", "nn") => {
@@ -1598,7 +1600,7 @@ pub async fn handle_callback(
                 &[&target.to_string(), &escape_html(&name)],
             );
             let html = format!("<p>{nn}</p>");
-            edit_article(api, inline_message_id, chat_id, message_id, &html).await?;
+            edit_article(account, api, inline_message_id, chat_id, message_id, &html).await?;
             api.answer_callback(cb_id, "", false).await;
         }
         _ => {
@@ -1606,21 +1608,6 @@ pub async fn handle_callback(
         }
     }
     Ok(())
-}
-
-async fn resolve_user_id(ctx: &CommandContext, raw: &str) -> Option<i64> {
-    let cleaned = raw.trim();
-    if let Ok(id) = cleaned.parse::<i64>() {
-        return Some(id);
-    }
-    let username = cleaned.trim_start_matches('@');
-    if username.is_empty() {
-        return None;
-    }
-    match ctx.account.tg.resolve_username(username).await {
-        Ok(Some(peer)) => sheo_tl::message_user_id(&peer.id),
-        _ => None,
-    }
 }
 
 fn resolve_rule(ctx: &CommandContext, needle: &str) -> Option<ParsedRule> {

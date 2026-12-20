@@ -268,6 +268,78 @@ pub fn html_to_plain(input: &str) -> String {
         .join("\n")
 }
 
+fn is_emoji_codepoint(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x1F000..=0x1FAFF
+            | 0x2600..=0x27BF
+            | 0x231A..=0x231B
+            | 0x23E9..=0x23EC
+            | 0x23F0
+            | 0x23F3
+            | 0x23F8..=0x23FA
+            | 0x2B00..=0x2BFF
+            | 0xFE00..=0xFE0F
+            | 0x200D
+            | 0x20E3
+            | 0xE0020..=0xE007F
+            | 0x25AA..=0x25AB
+            | 0x25B6
+            | 0x25C0
+            | 0x25FB..=0x25FE
+            | 0x2934..=0x2935
+            | 0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x2194..=0x2199
+            | 0x21A9..=0x21AA
+            | 0x24C2
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+    )
+}
+
+/// Removes emoji and emoji modifiers from plain text (used when the account has no Premium).
+pub fn strip_emojis(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut after_emoji = false;
+    for ch in input.chars() {
+        if is_emoji_codepoint(ch as u32) {
+            after_emoji = true;
+            continue;
+        }
+        if after_emoji && ch == ' ' {
+            after_emoji = false;
+            continue;
+        }
+        after_emoji = false;
+        out.push(ch);
+    }
+    out.trim().to_string()
+}
+
+/// Removes emoji and custom `<tg-emoji>` tags from HTML.
+pub fn strip_emojis_html(html: &str) -> String {
+    let mut cleaned = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<tg-emoji") {
+        cleaned.push_str(&rest[..start]);
+        let after = &rest[start..];
+        if let Some(end) = after.find("</tg-emoji>") {
+            rest = &after[end + "</tg-emoji>".len()..];
+        } else if let Some(end) = after.find('>') {
+            rest = &after[end + 1..];
+        } else {
+            rest = "";
+        }
+    }
+    cleaned.push_str(rest);
+    strip_emojis(&cleaned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,6 +389,35 @@ mod tests {
         assert_eq!(prefix, "..");
         assert!(!switched);
         assert!(match_prefix("", &prefixes).is_none());
+    }
+
+    #[test]
+    fn strips_emojis_and_custom_emoji_tags() {
+        assert_eq!(strip_emojis("🧩 Help"), "Help");
+        assert_eq!(strip_emojis("✅ включено"), "включено");
+        assert_eq!(strip_emojis("Привет 👋 мир"), "Привет мир");
+        assert_eq!(strip_emojis("⌘ ◦ • →"), "⌘ ◦ • →");
+        assert_eq!(
+            strip_emojis_html("<p>😎 <b>Готово</b></p>"),
+            "<p><b>Готово</b></p>"
+        );
+        assert_eq!(
+            strip_emojis_html("<tg-emoji emoji-id=1>😎</tg-emoji> <b>Текст</b>"),
+            "<b>Текст</b>"
+        );
+    }
+
+    #[test]
+    fn fills_positional_and_named_placeholders() {
+        assert_eq!(fill_placeholders("Модулей: {}, скрыто: {}", &["19", "0"]), "Модулей: 19, скрыто: 0");
+        assert_eq!(
+            apply_template("Модуль <code>{}</code>, {prefix}help", &[("prefix", ".")]),
+            "Модуль <code>{}</code>, .help"
+        );
+        assert_eq!(
+            html_to_plain("<b>Модуль</b> <code>x</code><br>строка &amp; ещё"),
+            "Модуль x\nстрока & ещё"
+        );
     }
 
     #[test]

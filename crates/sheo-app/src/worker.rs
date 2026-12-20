@@ -442,7 +442,7 @@ async fn run_heroku_command(
     let Some(peer) = message.peer_ref().await.ok().flatten() else {
         return Ok(());
     };
-    let prefix = account.prefix();
+    let prefix = account.prefix_for(sender_id);
     let event = crate::heroku_mods::HerokuEvent {
         peer,
         invoked,
@@ -458,7 +458,7 @@ async fn run_heroku_command(
         warn!("Heroku module {} failed: {err:#}", module.name);
         let lang = account.lang();
         let theme = account.theme();
-        let text = format!(
+        let text = account.sanitize_text(format!(
             "{} {}",
             theme.icons.err,
             tf(
@@ -466,7 +466,7 @@ async fn run_heroku_command(
                 "error.command_failed",
                 &[("error", &err.to_string())]
             )
-        );
+        ));
         let _ = account.tg.send_text(peer, text, Some(message.id()), false).await;
     }
     Ok(())

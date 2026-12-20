@@ -195,6 +195,29 @@ impl AccountRuntime {
         self.tg.download_media_bytes(message).await
     }
 
+    /// Whether the logged-in account has Telegram Premium.
+    pub fn is_premium(&self) -> bool {
+        self.user.premium
+    }
+
+    /// Removes emoji from plain text when the account has no Premium.
+    pub fn sanitize_text(&self, text: String) -> String {
+        if self.user.premium {
+            text
+        } else {
+            sheo_core::util::strip_emojis(&text)
+        }
+    }
+
+    /// Removes emoji and custom emoji tags from HTML when the account has no Premium.
+    pub fn sanitize_html(&self, html: String) -> String {
+        if self.user.premium {
+            html
+        } else {
+            sheo_core::util::strip_emojis_html(&html)
+        }
+    }
+
     /// Stores the inline-bot API client once the bot has been started.
     pub fn set_bot_api(&self, api: Arc<crate::botapi::BotApi>) {
         if let Ok(mut guard) = self.bot_api.write() {
@@ -524,8 +547,8 @@ impl AccountRuntime {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        let html = page.render_html();
-        let fallback = truncate(&page.render_text(), 4000);
+        let html = self.sanitize_html(page.render_html());
+        let fallback = self.sanitize_text(truncate(&page.render_text(), 4000));
         match self
             .tg
             .send_rich(peer, html, fallback.clone(), reply_to, false)
@@ -553,6 +576,7 @@ impl AccountRuntime {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
+        let text = self.sanitize_text(text);
         self.tg.send_text(ctx.peer, text, Some(ctx.message_id), false).await?;
         Ok(())
     }
@@ -564,6 +588,8 @@ impl AccountRuntime {
         html: String,
         fallback: String,
     ) -> anyhow::Result<()> {
+        let html = self.sanitize_html(html);
+        let fallback = self.sanitize_text(fallback);
         match self
             .tg
             .send_rich(ctx.peer, html, fallback.clone(), Some(ctx.message_id), false)
@@ -582,8 +608,8 @@ impl AccountRuntime {
 
     /// Edits an existing message into a new page.
     pub async fn edit_page(&self, peer: PeerRef, message_id: i32, page: &Page) -> anyhow::Result<()> {
-        let html = page.render_html();
-        let fallback = truncate(&page.render_text(), 4000);
+        let html = self.sanitize_html(page.render_html());
+        let fallback = self.sanitize_text(truncate(&page.render_text(), 4000));
         match self.tg.edit_rich(peer, message_id, html, Some(fallback.clone())).await {
             Ok(_) => Ok(()),
             Err(err) => {

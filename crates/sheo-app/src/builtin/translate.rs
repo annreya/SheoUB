@@ -88,12 +88,20 @@ impl Module for TranslateModule {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
-            let looks_like_code = (2..=5).contains(&first.len())
-                && first
-                    .chars()
-                    .all(|c| c.is_ascii_alphabetic() || c == '-');
+            let lower = first.to_lowercase();
+            let looks_like_code = (lower.len() == 2
+                && lower.chars().all(|c| c.is_ascii_alphabetic()))
+                || lower
+                    .split_once('-')
+                    .map(|(head, tail)| {
+                        head.len() == 2
+                            && head.chars().all(|c| c.is_ascii_alphabetic())
+                            && !tail.is_empty()
+                            && tail.chars().all(|c| c.is_ascii_alphanumeric())
+                    })
+                    .unwrap_or(false);
             if looks_like_code {
-                (first.to_lowercase(), rest)
+                (lower, rest)
             } else {
                 (default_lang, Some(args.to_string()))
             }

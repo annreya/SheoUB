@@ -223,12 +223,13 @@ fn render_home(account: &AccountRuntime, scope: i64, page: usize) -> String {
         esc(&hk(lang, "help", "name")),
     );
 
-    let mut regular: Vec<&ModEntry> = entries.iter().filter(|entry| !is_service(entry)).collect();
-    let mut service: Vec<&ModEntry> = entries.iter().filter(|entry| is_service(entry)).collect();
-    regular.sort_by_key(|entry| entry.name.to_lowercase());
-    service.sort_by_key(|entry| entry.name.to_lowercase());
-    let service_total = service.len();
-    let ordered: Vec<&ModEntry> = regular.into_iter().chain(service).collect();
+    let mut core: Vec<&ModEntry> = entries.iter().filter(|entry| is_service(entry)).collect();
+    let mut loaded: Vec<&ModEntry> = entries.iter().filter(|entry| !is_service(entry)).collect();
+    core.sort_by_key(|entry| entry.name.to_lowercase());
+    loaded.sort_by_key(|entry| entry.name.to_lowercase());
+    let core_total = core.len();
+    let loaded_total = loaded.len();
+    let ordered: Vec<&ModEntry> = core.into_iter().chain(loaded).collect();
     let page_count = ordered.len().div_ceil(HELP_PAGE_SIZE).max(1);
     let page = page.min(page_count - 1);
     let start = page * HELP_PAGE_SIZE;
@@ -238,35 +239,37 @@ fn render_home(account: &AccountRuntime, scope: i64, page: usize) -> String {
         .take(HELP_PAGE_SIZE)
         .collect();
 
-    let regular_buttons: Vec<(String, String)> = page_entries
-        .iter()
-        .filter(|entry| !is_service(entry))
-        .map(|entry| module_button(entry, scope, page))
-        .collect();
-    let service_buttons: Vec<(String, String)> = page_entries
+    let core_buttons: Vec<(String, String)> = page_entries
         .iter()
         .filter(|entry| is_service(entry))
         .map(|entry| module_button(entry, scope, page))
         .collect();
+    let loaded_buttons: Vec<(String, String)> = page_entries
+        .iter()
+        .filter(|entry| !is_service(entry))
+        .map(|entry| module_button(entry, scope, page))
+        .collect();
 
-    if !regular_buttons.is_empty() {
+    if !core_buttons.is_empty() {
         html.push_str(&format!(
-            "<p><b>{}</b></p>\n",
-            esc(&hk(lang, "help", "rich_modules"))
-        ));
-        push_button_rows(&mut html, &regular_buttons);
-    }
-    if !service_buttons.is_empty() {
-        let open = if regular_buttons.is_empty() { " open" } else { "" };
-        html.push_str(&format!(
-            "<details{open}><summary><b>{} ({})</b></summary>\n",
+            "<details open><summary><b>{} ({})</b></summary>\n",
             esc(&hk(lang, "help", "rich_core")),
-            service_total
+            core_total
         ));
-        push_button_rows(&mut html, &service_buttons);
+        push_button_rows(&mut html, &core_buttons);
         html.push_str("</details>\n");
     }
-    if regular_buttons.is_empty() && service_buttons.is_empty() {
+    if !loaded_buttons.is_empty() {
+        let open = if core_buttons.is_empty() { " open" } else { "" };
+        html.push_str(&format!(
+            "<details{open}><summary><b>{} ({})</b></summary>\n",
+            esc(&hk(lang, "help", "rich_modules")),
+            loaded_total
+        ));
+        push_button_rows(&mut html, &loaded_buttons);
+        html.push_str("</details>\n");
+    }
+    if core_buttons.is_empty() && loaded_buttons.is_empty() {
         html.push_str(&format!(
             "<p><b>{}</b></p>\n",
             esc(&hk(lang, "help", "rich_modules"))
@@ -303,7 +306,7 @@ fn render_home(account: &AccountRuntime, scope: i64, page: usize) -> String {
             tf(lang, "help.ui_unloaded", &[("count", &unloaded.to_string())])
         ));
     }
-    html
+    account.sanitize_html(html)
 }
 
 /// Renders a module card Rich Message article: commands in monospace and action buttons.
@@ -410,7 +413,7 @@ fn render_module(account: &AccountRuntime, key: &str, scope: i64, page: usize) -
         )]));
         html.push('\n');
     }
-    Some(html)
+    Some(account.sanitize_html(html))
 }
 
 /// Sends the interactive Rich Message help panel into the chat where `.help` was typed.
@@ -713,7 +716,9 @@ pub async fn handle_callback(
                     .and_then(|name| name.to_str())
                     .unwrap_or("module.py")
                     .to_string();
-                let caption = tf(lang, "help.ui_file_caption", &[("name", &esc(&module.name))]);
+                let caption = account.sanitize_text(
+                    tf(lang, "help.ui_file_caption", &[("name", &esc(&module.name))]),
+                );
                 let result =
                     send_module_file(account, api, scope, &module.file, &file_name, &caption).await;
                 match result {

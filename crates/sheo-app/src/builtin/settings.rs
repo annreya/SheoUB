@@ -11,7 +11,7 @@ use sheo_core::{Lang, Permission, t, tf};
 use sheo_ui::Page;
 
 use crate::registry::{CommandContext, CommandDef, Module};
-use crate::security_state::{load_sgroups, load_tsec_users};
+use crate::security_state::{load_sgroups, load_tsec_users, now_ts};
 use crate::targets::resolve_user_target;
 
 const TEXT_KEYS: [&str; 4] = ["brand", "sub_bullet", "icon.ok", "icon.err"];
@@ -310,6 +310,24 @@ impl SettingsModule {
 
     async fn set_prefixes(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let mut args: Vec<String> = ctx.arg_list().into_iter().map(str::to_string).collect();
+        if args.len() == 1
+            && !args.iter().any(|arg| arg == "--user")
+            && matches!(args[0].as_str(), "-" | "reset" | "off")
+        {
+            {
+                let mut store = ctx
+                    .account
+                    .store
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+                store.remove("settings.prefixes");
+                store.save()?;
+            }
+            let prefix = ctx.account.prefix();
+            return self
+                .reply_tf(ctx, true, "settings.prefixes_reset", &[("prefix", &prefix)])
+                .await;
+        }
         let mut explicit_target: Option<String> = None;
         if let Some(index) = args.iter().position(|arg| arg == "--user") {
             if index + 1 >= args.len() {
@@ -1145,9 +1163,10 @@ fn user_has_access(ctx: &CommandContext, user_id: i64) -> bool {
     {
         return true;
     }
+    let now = now_ts();
     load_tsec_users(&store)
         .iter()
-        .any(|rule| rule.target == user_id)
+        .any(|rule| rule.target == user_id && rule.rule.is_active(now))
 }
 
 fn valid_alias_name(name: &str) -> bool {

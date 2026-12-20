@@ -214,7 +214,7 @@ impl LoaderModule {
             return reply_html(ctx, &html).await;
         };
         tracing::debug!("loadmod: file {name:?} bytes={}", bytes.len());
-        if bytes.len() > 2 * 1024 * 1024 {
+        if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
             let html = apply_template(&hk_loader(lang, "load_failed"), &[("prefix", &prefix)]);
             return reply_html(ctx, &html).await;
         }
@@ -367,10 +367,17 @@ impl LoaderModule {
                 || module.name.eq_ignore_ascii_case(wanted)
                 || module.stem.eq_ignore_ascii_case(wanted)
         }) {
-            let caption = format!("{} ({})", module.name, module.class_name);
+            let caption = ctx
+                .account
+                .sanitize_text(format!("{} ({})", module.name, module.class_name));
             ctx.account
                 .tg
-                .send_document(ctx.peer, &module.file, Some(caption), Some(ctx.message_id))
+                .send_document(
+                    ctx.peer,
+                    &module.file,
+                    Some(caption).filter(|value| !value.is_empty()),
+                    Some(ctx.message_id),
+                )
                 .await?;
             return Ok(());
         }

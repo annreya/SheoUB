@@ -32,9 +32,9 @@ pub async fn send_article(
     account.register_inline_unit(
         token.clone(),
         PendingInline {
-            title: title.to_string(),
-            description: description.to_string(),
-            html,
+            title: account.sanitize_text(title.to_string()),
+            description: account.sanitize_text(description.to_string()),
+            html: account.sanitize_html(html),
         },
     );
     account.remember_panel_peer(chat_id, peer);
