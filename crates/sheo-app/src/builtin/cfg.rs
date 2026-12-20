@@ -35,7 +35,7 @@ struct Mod {
 
 static TRANSLATE_PROVIDERS: &[&str] = &["telegram", "google"];
 
-static DEFAULT_PING_MESSAGE: &str = "<tg-emoji emoji-id=5920515922505765329>⚡️</tg-emoji> <b>Отклик: </b><code>{ping}</code><b> мс</b>\n<tg-emoji emoji-id=5900104897885376843>🕓</tg-emoji> <b>Аптайм: </b><code>{uptime}</code>";
+static DEFAULT_PING_MESSAGE: &str = "<tg-emoji emoji-id=5920515922505765329>⚡️</tg-emoji> <b>𝙿𝚒𝚗𝚐: </b><code>{ping}</code><b> 𝚖𝚜 </b>\n<tg-emoji emoji-id=5900104897885376843>🕓</tg-emoji><b> 𝚄𝚙𝚝𝚒𝚖𝚎: </b><code>{uptime}</code>";
 pub(crate) const DEFAULT_INFO_BANNER: &str = "https://raw.githubusercontent.com/annreya/SheoUB/main/assets/sheoub-banner.jpg";
 
 fn pick(lang: Lang, pair: &(&'static str, &'static str)) -> &'static str {

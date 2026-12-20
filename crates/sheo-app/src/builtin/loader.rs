@@ -1,4 +1,4 @@
-﻿use std::path::Path;
+use std::path::Path;
 
 use async_trait::async_trait;
 use sheo_core::util::{apply_template, escape_html, fill_placeholders, html_to_plain};
@@ -1063,32 +1063,11 @@ pub(crate) fn render_loaded_html(lang: Lang, prefix: &str, meta: &HModule, insta
 
 async fn send_module_panel(
     ctx: &CommandContext,
-    title: &str,
-    description: &str,
+    _title: &str,
+    _description: &str,
     html: String,
 ) -> anyhow::Result<()> {
-    let account = &ctx.account;
-    if account.bot_api().is_some() {
-        if crate::inline_panel::send_article(
-            account,
-            ctx.peer,
-            ctx.chat_id,
-            title,
-            description,
-            html.clone(),
-        )
-        .await
-        .is_ok()
-        {
-            return Ok(());
-        }
-    }
-    let fallback = account.sanitize_text(html_to_plain(&html));
-    account
-        .tg
-        .send_text(ctx.peer, fallback, Some(ctx.message_id), false)
-        .await?;
-    Ok(())
+    ctx.account.answer_html(ctx, html, true).await
 }
 
 async fn reply_html(ctx: &CommandContext, html: &str) -> anyhow::Result<()> {

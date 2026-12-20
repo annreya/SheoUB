@@ -246,11 +246,8 @@ impl TestModule {
                     .send_document(topic_peer, &path, Some(caption), Some(topic_id))
                     .await?;
                 let confirmation = ctx.account.sanitize_text(hk_test(lang, "logs_sent_topic"));
-                let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-                ctx.account
-                    .tg
-                    .send_text(ctx.peer, confirmation, reply_to, false)
-                    .await?;
+                let html = format!("<p>{}</p>", escape_html(&confirmation));
+                ctx.account.answer_html(ctx, html, true).await?;
             }
             Err(err) => {
                 tracing::warn!("logs: cannot use service forum topic, falling back to chat: {err:#}");

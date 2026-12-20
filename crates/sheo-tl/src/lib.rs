@@ -430,6 +430,44 @@ impl AccountClient {
         Ok(sent)
     }
 
+    /// Edits an existing outgoing message into a photo with an HTML-formatted caption.
+    pub async fn edit_photo_html(
+        &self,
+        peer: PeerRef,
+        message_id: i32,
+        photo_bytes: &[u8],
+        html: String,
+    ) -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join("gigatool").join("sheo-photo");
+        std::fs::create_dir_all(&dir)?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = dir.join(format!("edit-photo-{}-{nanos}.jpg", std::process::id()));
+        std::fs::write(&path, photo_bytes)?;
+        let uploaded = self.client.upload_file(&path).await;
+        let _ = std::fs::remove_file(&path);
+        let uploaded = uploaded.map_err(|err| anyhow::anyhow!("upload failed: {err}"))?;
+        let caption_html = strip_media_tags(&html);
+        let parsed = parse_html(&caption_html);
+        let mut text = parsed.text;
+        let mut entities = parsed.entities;
+        if text.chars().count() > 1024 {
+            text = text.chars().take(1024).collect();
+            entities.clear();
+        }
+        let mut message = InputMessage::new().photo(uploaded);
+        if !text.is_empty() {
+            message = message.text(text).fmt_entities(entities);
+        }
+        self.client
+            .edit_message(peer, message_id, message)
+            .await
+            .map_err(|err| anyhow::anyhow!("edit photo failed: {err}"))?;
+        Ok(())
+    }
+
     /// Builds a channel peer reference from its id and cached access hash.
     pub fn channel_ref(channel_id: i64, access_hash: i64) -> Option<PeerRef> {
         let id = PeerId::channel(channel_id)?;

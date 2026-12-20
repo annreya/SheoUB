@@ -1,10 +1,11 @@
-﻿use std::time::Instant;
+use std::time::Instant;
 
-use sheo_core::util::{escape_html, heroku_uptime};
+use sheo_core::util::{escape_html, fill_placeholders, heroku_uptime};
+use sheo_core::t;
 
 use crate::registry::CommandContext;
 
-pub(crate) const DEFAULT_TEMPLATE: &str = "<tg-emoji emoji-id=5920515922505765329>⚡️</tg-emoji> <b>Отклик: </b><code>{ping}</code><b> мс</b>\n<tg-emoji emoji-id=5900104897885376843>🕓</tg-emoji> <b>Аптайм: </b><code>{uptime}</code>";
+pub(crate) const DEFAULT_TEMPLATE: &str = "<tg-emoji emoji-id=5920515922505765329>⚡️</tg-emoji> <b>𝙿𝚒𝚗𝚐: </b><code>{ping}</code><b> 𝚖𝚜 </b>\n<tg-emoji emoji-id=5900104897885376843>🕓</tg-emoji><b> 𝚄𝚙𝚝𝚒𝚖𝚎: </b><code>{uptime}</code>";
 
 /// Port of Heroku `test.py::ping`.
 pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
@@ -79,9 +80,9 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
     message = message.replace("{{", "{").replace("}}", "}");
     let unknown = find_unknown_placeholder(&message, &values);
     if let Some(name) = unknown {
-        let error = format!(
-            "Ошибка в custom_message: <code>{} </code>. Чтобы вывести фигурную скобку, напишите её дважды: {{{{ }}}}",
-            escape_html(&name)
+        let error = fill_placeholders(
+            &t(ctx.lang, "hk.test.custom_message_error"),
+            &[&escape_html(&name)],
         );
         let _ = ctx.account.tg.edit_html(peer, target_id, ctx.account.sanitize_html(error)).await;
         return Ok(());
@@ -96,12 +97,19 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
         .account
         .sanitize_text(sheo_core::util::html_to_plain(&message));
     let (rich, fallback) = ctx.account.filter_grep(ctx, rich, fallback);
-    if ctx
-        .account
-        .tg
-        .edit_rich(peer, target_id, rich.clone(), Some(fallback.clone()))
-        .await
-        .is_ok()
+    let has_media = rich.contains("<img") || rich.contains("<figure");
+    if !has_media {
+        if ctx.account.tg.edit_html(peer, target_id, rich.clone()).await.is_ok() {
+            return Ok(());
+        }
+    }
+    if ctx.account.is_premium()
+        && ctx
+            .account
+            .tg
+            .edit_rich(peer, target_id, rich.clone(), Some(fallback.clone()))
+            .await
+            .is_ok()
     {
         return Ok(());
     }

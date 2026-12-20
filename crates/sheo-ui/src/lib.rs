@@ -197,6 +197,11 @@ impl Page {
         self
     }
 
+    /// Whether the page contains interactive buttons that require a rich inline article.
+    pub fn has_buttons(&self) -> bool {
+        self.blocks.iter().any(|block| matches!(block, Block::Buttons(_)))
+    }
+
     /// Renders the page into Telegram Rich HTML.
     pub fn render_html(&self) -> String {
         self.blocks

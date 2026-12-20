@@ -1,4 +1,4 @@
-﻿use std::collections::HashMap;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -642,12 +642,11 @@ impl AccountRuntime {
     }
 
     pub async fn reply_page(&self, ctx: &CommandContext, page: Page) -> anyhow::Result<()> {
-        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-        if ctx.grep.is_some() {
+        if !page.has_buttons() {
             let html = page.render_html();
-            let fallback = page.render_text();
-            return self.reply_rich_html(ctx, html, fallback).await;
+            return self.answer_html(ctx, html, true).await;
         }
+        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
         self.send_page(ctx.peer, ctx.chat_id, &page, reply_to).await
     }
 
@@ -688,8 +687,8 @@ impl AccountRuntime {
         self.reply_rich_html(ctx, html, text).await
     }
 
-    /// Sends trusted HTML as a rich article; falls back to formatted/plain text only when rich
-    /// delivery is unavailable.
+    /// Sends trusted HTML as native Telegram formatted text (without the inline bot) whenever
+    /// possible; interactive panels with buttons/details still use the inline article.
     pub async fn reply_rich_html(
         &self,
         ctx: &CommandContext,
@@ -700,6 +699,27 @@ impl AccountRuntime {
         let fallback = self.sanitize_text(fallback);
         let (html, fallback) = self.filter_grep(ctx, html, fallback);
         let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+        let interactive = rich_needs_bot(&html);
+        if !interactive {
+            if ctx.outgoing && ctx.message_id > 0
+                && self.tg.edit_html(ctx.peer, ctx.message_id, html.clone()).await.is_ok()
+            {
+                return Ok(());
+            }
+            if self.tg.send_html(ctx.peer, html.clone(), reply_to, false).await.is_ok() {
+                return Ok(());
+            }
+        }
+        if !interactive && self.is_premium() {
+            if self
+                .tg
+                .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
         let has_media = html.contains("<img") || html.contains("<figure");
         if !has_media && self.bot_api().is_some() {
             let (title, description) = html_title_description(&html, &fallback);
@@ -710,22 +730,21 @@ impl AccountRuntime {
                 return Ok(());
             }
         }
-        if self
-            .tg
-            .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
-            .await
-            .is_ok()
+        if interactive && self.is_premium()
+            && self
+                .tg
+                .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
+                .await
+                .is_ok()
         {
             return Ok(());
         }
-        self.tg
-            .send_text(ctx.peer, fallback, reply_to, false)
-            .await?;
+        self.tg.send_text(ctx.peer, fallback, reply_to, false).await?;
         Ok(())
     }
 
-    /// Answers a command by editing the originating outgoing message in place when possible,
-    /// otherwise sends a new rich message.
+    /// Answers a command by editing the originating outgoing message in place when possible;
+    /// simple formatted messages stay native (no inline bot), only interactive panels use it.
     pub async fn answer_html(
         &self,
         ctx: &CommandContext,
@@ -735,13 +754,25 @@ impl AccountRuntime {
         let html = self.sanitize_html(html);
         let fallback = self.sanitize_text(html_to_plain(&html));
         let (html, fallback) = self.filter_grep(ctx, html, fallback);
+        let interactive = rich_needs_bot(&html);
         if ctx.outgoing && ctx.message_id > 0 {
-            if self
-                .tg
-                .edit_rich(ctx.peer, ctx.message_id, html.clone(), Some(fallback.clone()))
-                .await
-                .is_ok()
+            if !interactive {
+                if self.tg.edit_html(ctx.peer, ctx.message_id, html.clone()).await.is_ok() {
+                    return Ok(());
+                }
+            } else if self.is_premium()
+                && self
+                    .tg
+                    .edit_rich(ctx.peer, ctx.message_id, html.clone(), Some(fallback.clone()))
+                    .await
+                    .is_ok()
             {
+                return Ok(());
+            }
+        }
+        if !interactive {
+            let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+            if self.tg.send_html(ctx.peer, html.clone(), reply_to, false).await.is_ok() {
                 return Ok(());
             }
         }
@@ -763,11 +794,12 @@ impl AccountRuntime {
                 return Ok(());
             }
         }
-        if self
-            .tg
-            .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
-            .await
-            .is_ok()
+        if self.is_premium()
+            && self
+                .tg
+                .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
+                .await
+                .is_ok()
         {
             return Ok(());
         }
@@ -785,6 +817,20 @@ impl AccountRuntime {
         self.tg.edit_text(peer, message_id, fallback).await?;
         Ok(())
     }
+}
+
+fn rich_needs_bot(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    [
+        "<tg-button",
+        "<tg-slideshow",
+        "<details",
+        "<table",
+        "<figure",
+        "<img",
+    ]
+    .iter()
+    .any(|tag| lower.contains(tag))
 }
 
 fn page_title_description(page: &Page, fallback: &str) -> (String, String) {

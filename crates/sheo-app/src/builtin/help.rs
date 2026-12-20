@@ -301,7 +301,7 @@ fn render_home(
 
     if !core_buttons.is_empty() {
         html.push_str(&format!(
-            "<details open><summary><b>{} ({})</b></summary>\n",
+            "<details><summary><b>{} ({})</b></summary>\n",
             esc(&hk(lang, "help", "rich_core")),
             core_total
         ));
@@ -309,9 +309,8 @@ fn render_home(
         html.push_str("</details>\n");
     }
     if !loaded_buttons.is_empty() {
-        let open = if core_buttons.is_empty() { " open" } else { "" };
         html.push_str(&format!(
-            "<details{open}><summary><b>{} ({})</b></summary>\n",
+            "<details><summary><b>{} ({})</b></summary>\n",
             esc(&hk(lang, "help", "rich_modules")),
             loaded_total
         ));
@@ -1063,6 +1062,30 @@ impl HelpModule {
             {
                 return Ok(());
             }
+            // Compact native fallback when the inline bot is unavailable or rate-limited.
+            let entries = collect_modules(&ctx.account);
+            let visible: Vec<&ModEntry> = entries
+                .iter()
+                .filter(|entry| (force || !entry.hidden))
+                .collect();
+            let hidden_text = if filter.force {
+                "0".to_string()
+            } else {
+                entries.iter().filter(|entry| entry.hidden).count().to_string()
+            };
+            let mut page = Page::new()
+                .h1(format!("{} {}", theme.icons.module, hk(lang, "help", "name")))
+                .p(fill(
+                    &hk(lang, "help", "all_header"),
+                    &[&entries.len().to_string(), &hidden_text],
+                ));
+            for entry in visible {
+                page = page.p(format!(
+                    "{} {} — {}",
+                    entry.icon, entry.name, entry.description
+                ));
+            }
+            return ctx.reply_page(page).await;
         }
 
         if !query.is_empty() && ctx.account.bot_api().is_some() {

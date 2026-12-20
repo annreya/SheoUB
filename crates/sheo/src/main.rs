@@ -778,7 +778,7 @@ async fn cmd_selftest(
     // Small warm-up so the update stream is established.
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, ".ping", "Отклик").await;
+    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, ".ping", "𝙿𝚒𝚗𝚐").await;
     run_command_step(
         &account,
         peer,
@@ -789,16 +789,40 @@ async fn cmd_selftest(
         "Что такое Userbot",
     )
     .await;
-    run_command_step(
-        &account,
-        peer,
-        &mut rx,
-        &mut to_delete,
-        &mut report,
-        ".info",
-        "Владелец",
-    )
-    .await;
+    // `.info` must edit the originating message in place (photo caption or HTML), not send a new one.
+    {
+        drain_observed(&mut rx);
+        let started = Instant::now();
+        match account.tg.send_text(peer, ".info".to_string(), None, false).await {
+            Ok(sent) => {
+                to_delete.push(sent.id());
+                match wait_match(&mut rx, Duration::from_secs(20), |msg| {
+                    msg.id == sent.id() && msg.edited && msg.text.contains("𝙾𝚠𝚗𝚎𝚛")
+                })
+                .await
+                {
+                    Some(_) => report.add(
+                        ".info",
+                        true,
+                        started.elapsed().as_millis(),
+                        "сообщение отредактировано на месте".to_string(),
+                    ),
+                    None => report.add(
+                        ".info",
+                        false,
+                        started.elapsed().as_millis(),
+                        "сообщение .info не отредактировано на месте".to_string(),
+                    ),
+                }
+            }
+            Err(err) => report.add(
+                ".info",
+                false,
+                started.elapsed().as_millis(),
+                format!("ошибка отправки: {err}"),
+            ),
+        }
+    }
     run_command_step(
         &account,
         peer,
@@ -989,14 +1013,14 @@ async fn cmd_selftest(
         drain_observed(&mut rx);
         match account
             .tg
-            .send_text(peer, ".ping | grep Отклик".to_string(), None, false)
+            .send_text(peer, ".ping | grep 𝙿𝚒𝚗𝚐".to_string(), None, false)
             .await
         {
             Ok(sent) => {
                 to_delete.push(sent.id());
                 match wait_match(&mut rx, Duration::from_secs(15), |msg| {
                     (msg.id != sent.id() || msg.edited)
-                        && msg.text.contains("Отклик")
+                        && msg.text.contains("𝙿𝚒𝚗𝚐")
                         && !msg.text.contains("Аптайм")
                 })
                 .await
@@ -1004,14 +1028,14 @@ async fn cmd_selftest(
                     Some(hit) => {
                         to_delete.push(hit.id);
                         report.add(
-                            ".ping | grep Отклик",
+                            ".ping | grep 𝙿𝚒𝚗𝚐",
                             true,
                             0,
                             format!("«{}…»", truncate(&hit.text.replace('\n', " "), 60)),
                         );
                     }
                     None => report.add(
-                        ".ping | grep Отклик",
+                        ".ping | grep 𝙿𝚒𝚗𝚐",
                         false,
                         0,
                         "фильтр не применился".to_string(),
@@ -1019,7 +1043,7 @@ async fn cmd_selftest(
                 }
             }
             Err(err) => report.add(
-                ".ping | grep Отклик",
+                ".ping | grep 𝙿𝚒𝚗𝚐",
                 false,
                 0,
                 format!("ошибка отправки: {err}"),
@@ -1134,7 +1158,7 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".ping",
-        "Отклик",
+        "𝙿𝚒𝚗𝚐",
     )
     .await;
     run_command_step(
@@ -1182,7 +1206,7 @@ async fn cmd_selftest(
                     Ok(cmd_msg) => {
                         to_delete.push(cmd_msg.id());
                         match wait_match(&mut rx, Duration::from_secs(20), |msg| {
-                            msg.id != cmd_msg.id()
+                            (msg.id != cmd_msg.id() || msg.edited)
                                 && (msg.text.contains("Selftest module description")
                                     || msg.text.contains("SelftestMod"))
                         })
@@ -1360,7 +1384,7 @@ async fn cmd_selftest(
                 let replied = tokio::time::timeout(Duration::from_millis(2500), async {
                     loop {
                         match rx.recv().await {
-                            Some(message) if message.text.contains("Отклик") => return true,
+                            Some(message) if message.text.contains("𝙿𝚒𝚗𝚐") => return true,
                             Some(_) => continue,
                             None => return false,
                         }
@@ -1408,7 +1432,7 @@ async fn cmd_selftest(
         "Language saved",
     )
     .await;
-    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, ".ping", "Отклик").await;
+    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, ".ping", "𝙿𝚒𝚗𝚐").await;
     run_command_step(
         &account,
         peer,
@@ -1421,7 +1445,7 @@ async fn cmd_selftest(
     .await;
 
     // Layout-agnostic prefix: ".ping" typed on the Russian layout ("юзштп") is understood.
-    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, "юзштп", "Отклик").await;
+    run_command_step(&account, peer, &mut rx, &mut to_delete, &mut report, "юзштп", "𝙿𝚒𝚗𝚐").await;
 
     // Double-prefix escape: "..ping" is edited to ".ping" and must not run.
     {
@@ -1445,7 +1469,7 @@ async fn cmd_selftest(
                     let stray = tokio::time::timeout(Duration::from_millis(2500), async {
                         loop {
                             match rx.recv().await {
-                                Some(message) if message.text.contains("Отклик") => return true,
+                                Some(message) if message.text.contains("𝙿𝚒𝚗𝚐") => return true,
                                 Some(_) => continue,
                                 None => return false,
                             }

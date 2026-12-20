@@ -351,6 +351,7 @@ pub fn strip_emojis_html(html: &str) -> String {
         }
     }
     cleaned.push_str(rest);
+    let cleaned = cleaned.replace("【】", "");
     strip_emojis(&cleaned)
 }
 
