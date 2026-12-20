@@ -670,16 +670,27 @@ impl AccountRuntime {
     ) -> anyhow::Result<()> {
         let html = self.sanitize_html(html);
         let fallback = self.sanitize_text(fallback);
-        if self.rich_view() && self.bot_api().is_some() {
-            let (title, description) = html_title_description(&html, &fallback);
-            if crate::inline_panel::send_article(self, ctx.peer, ctx.chat_id, &title, &description, html.clone())
+        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+        if self.rich_view() {
+            let has_media = html.contains("<img") || html.contains("<figure");
+            if !has_media && self.bot_api().is_some() {
+                let (title, description) = html_title_description(&html, &fallback);
+                if crate::inline_panel::send_article(self, ctx.peer, ctx.chat_id, &title, &description, html.clone())
+                    .await
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+            if self
+                .tg
+                .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
                 .await
                 .is_ok()
             {
                 return Ok(());
             }
         }
-        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
         self.tg
             .send_text(ctx.peer, fallback, reply_to, false)
             .await?;
@@ -707,7 +718,9 @@ impl AccountRuntime {
                     return Ok(());
                 }
             }
-            if self.bot_api().is_some() {
+            let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+            let has_media = html.contains("<img") || html.contains("<figure");
+            if !has_media && self.bot_api().is_some() {
                 let (title, description) = html_title_description(&html, &fallback);
                 if crate::inline_panel::send_article(
                     self,
@@ -722,6 +735,14 @@ impl AccountRuntime {
                 {
                     return Ok(());
                 }
+            }
+            if self
+                .tg
+                .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
+                .await
+                .is_ok()
+            {
+                return Ok(());
             }
         }
         if ctx.outgoing && ctx.message_id > 0 {

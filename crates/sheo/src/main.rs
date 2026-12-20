@@ -788,7 +788,7 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".info",
-        "𝙾𝚠𝚗𝚎𝚛",
+        "Владелец",
     )
     .await;
     run_command_step(
@@ -837,6 +837,36 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
+        ".help -f",
+        "Модулей",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".help -c",
+        "Встроенные модули",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".help -l",
+        "Модули",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
         ".logs",
         "Укажите уровень логов",
     )
@@ -877,7 +907,7 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".cfg settings rich_mode true",
+        ".cfg settings allow_nonstandart_prefixes true",
         "сохранен",
     )
     .await;
@@ -907,13 +937,22 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".cfg settings rich_mode false",
+        ".cfg settings allow_nonstandart_prefixes false",
         "сохранен",
     )
     .await;
     {
+        let previous_check = account
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<bool>("ai.check_malicious"));
+        if let Ok(mut store) = account.store.lock() {
+            let _ = store.set("ai.check_malicious", &false);
+            let _ = store.save();
+        }
         let module_path = std::env::temp_dir().join("sheo-selftest-module.py");
-        let source = "# meta developer: @sheomod\n# meta banner: https://example.com/banner.png\nfrom .. import loader, utils\n\n@loader.tds\nclass SelftestMod(loader.Module):\n    \"\"\"Selftest module description\"\"\"\n    strings = {\"name\": \"SelftestMod\"}\n\n    @loader.command(ru_doc=\"selftest command\")\n    async def stcmd(self, message):\n        \"\"\"Selftest command doc\"\"\"\n        await utils.answer(message, \"selftest ok\")\n";
+        let source = "# meta developer: @sheomod\n# meta banner: https://example.com/banner.png\nfrom .. import loader, utils\nfrom herokutl.tl.types import DocumentAttributeFilename\n\n__version__ = (1, 2, 3)\n\n@loader.tds\nclass SelftestMod(loader.Module):\n    \"\"\"Selftest module description\"\"\"\n    strings = {\"name\": \"SelftestMod\"}\n\n    @loader.command(ru_doc=\"selftest command\")\n    async def stcmd(self, message):\n        \"\"\"Selftest command doc\"\"\"\n        attr = DocumentAttributeFilename(file_name=\"selftest.py\")\n        await utils.answer(message, f\"selftest ok: {attr.file_name}\")\n";
         let _ = std::fs::write(&module_path, source);
         drain_observed(&mut rx);
         match account.tg.send_document(peer, &module_path, None, None).await {
@@ -935,6 +974,9 @@ async fn cmd_selftest(
                         {
                             Some(hit) => {
                                 to_delete.push(hit.id);
+                                let meta_ok = hit.text.contains("v1.2.3")
+                                    && hit.text.contains("sheomod")
+                                    && (hit.text.contains("banner.png") || hit.text.contains("Баннер"));
                                 report.add(
                                     ".lm",
                                     true,
@@ -943,11 +985,21 @@ async fn cmd_selftest(
                                         "«{}…»{}",
                                         truncate(&hit.text.replace('\n', " "), 80),
                                         if hit.rich {
-                                format!(" [rich, {} btn]", hit.buttons.len())
-                            } else {
-                                String::new()
-                            }
+                                            format!(" [rich, {} btn]", hit.buttons.len())
+                                        } else {
+                                            String::new()
+                                        }
                                     ),
+                                );
+                                report.add(
+                                    ".lm метаданные",
+                                    meta_ok,
+                                    0,
+                                    if meta_ok {
+                                        "версия, разработчик и баннер распознаны".to_string()
+                                    } else {
+                                        format!("не все поля: «{}»", truncate(&hit.text.replace('\n', " "), 240))
+                                    },
                                 );
                             }
                             None => report.add(".lm", false, 0, "нет ответа после .lm".to_string()),
@@ -962,6 +1014,17 @@ async fn cmd_selftest(
         let _ = std::fs::remove_file(modules_dir.join("sheo-selftest-module.py"));
         let _ = std::fs::remove_file(modules_dir.join("unloaded").join("sheo-selftest-module.py"));
         let _ = std::fs::remove_file(&module_path);
+        if let Ok(mut store) = account.store.lock() {
+            match previous_check {
+                Some(value) => {
+                    let _ = store.set("ai.check_malicious", &value);
+                }
+                None => {
+                    store.remove("ai.check_malicious");
+                }
+            }
+            let _ = store.save();
+        }
     }
     run_command_step(
         &account,
@@ -995,7 +1058,10 @@ async fn cmd_selftest(
                         let button = hit
                             .buttons
                             .iter()
-                            .find(|(label, _)| label.to_lowercase().contains("test"))
+                            .find(|(label, _)| {
+                                let lower = label.to_lowercase();
+                                lower.contains("test") || lower.contains("пинг")
+                            })
                             .cloned();
                         match button {
                             Some((label, data)) => {
@@ -1058,6 +1124,64 @@ async fn cmd_selftest(
             ),
         }
     }
+    // Built-in modules can be disabled and enabled again.
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".togglemod test",
+        "отключён",
+    )
+    .await;
+    {
+        drain_observed(&mut rx);
+        let started = Instant::now();
+        match account.tg.send_text(peer, ".ping".to_string(), None, false).await {
+            Ok(sent) => {
+                to_delete.push(sent.id());
+                let replied = tokio::time::timeout(Duration::from_millis(2500), async {
+                    loop {
+                        match rx.recv().await {
+                            Some(message) if message.text.contains("Отклик") => return true,
+                            Some(_) => continue,
+                            None => return false,
+                        }
+                    }
+                })
+                .await
+                .unwrap_or(false);
+                report.add(
+                    ".togglemod test — .ping молчит",
+                    !replied,
+                    started.elapsed().as_millis(),
+                    if replied {
+                        "отключённый модуль всё равно ответил".to_string()
+                    } else {
+                        "отключённый модуль не реагирует".to_string()
+                    },
+                );
+            }
+            Err(err) => report.add(
+                ".togglemod test — .ping молчит",
+                false,
+                started.elapsed().as_millis(),
+                format!("ошибка отправки: {err}"),
+            ),
+        }
+    }
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".togglemod test",
+        "включён",
+    )
+    .await;
+
     run_command_step(
         &account,
         peer,

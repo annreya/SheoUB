@@ -2,10 +2,14 @@
 
 
 class Entity:
-    def __init__(self, **kwargs):
+    def __init__(self, *args, **kwargs):
         self.__dict__.update(kwargs)
+        if args:
+            self._args = args
 
     def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
         raise AttributeError(name)
 
     def __getitem__(self, key):
@@ -125,3 +129,155 @@ class InputPeerEmpty(Entity):
 
 class InputPeerSelf(Entity):
     pass
+
+
+class InputPeerChat(Entity):
+    def __init__(self, chat_id=0, **kwargs):
+        super().__init__(chat_id=int(chat_id), **kwargs)
+
+
+class InputUserSelf(Entity):
+    pass
+
+
+class InputFile(Entity):
+    def __init__(self, id=0, parts=0, name="", md5_checksum="", **kwargs):
+        super().__init__(id=id, parts=parts, name=name, md5_checksum=md5_checksum, **kwargs)
+
+
+class InputFileBig(InputFile):
+    pass
+
+
+class DocumentAttributeFilename(Entity):
+    def __init__(self, file_name="", **kwargs):
+        super().__init__(file_name=str(file_name or ""), **kwargs)
+
+
+class DocumentAttributeAudio(Entity):
+    def __init__(self, duration=0, voice=False, title=None, performer=None, waveform=None, **kwargs):
+        super().__init__(duration=duration, voice=bool(voice), title=title, performer=performer, waveform=waveform, **kwargs)
+
+
+class DocumentAttributeVideo(Entity):
+    def __init__(self, duration=0, w=0, h=0, round_message=False, supports_streaming=False, **kwargs):
+        super().__init__(duration=duration, w=w, h=h, round_message=bool(round_message), supports_streaming=bool(supports_streaming), **kwargs)
+
+
+class DocumentAttributeImageSize(Entity):
+    def __init__(self, w=0, h=0, **kwargs):
+        super().__init__(w=w, h=h, **kwargs)
+
+
+class DocumentAttributeAnimated(Entity):
+    pass
+
+
+class DocumentAttributeSticker(Entity):
+    def __init__(self, alt="", stickerset=None, **kwargs):
+        super().__init__(alt=alt, stickerset=stickerset, **kwargs)
+
+
+class DocumentAttributeHasStickers(Entity):
+    pass
+
+
+class DocumentAttributeCustomEmoji(Entity):
+    def __init__(self, alt="", stickerset=None, free=False, **kwargs):
+        super().__init__(alt=alt, stickerset=stickerset, free=bool(free), **kwargs)
+
+
+class InputMediaUploadedDocument(Entity):
+    def __init__(self, file=None, mime_type="application/octet-stream", attributes=None, caption=None, **kwargs):
+        super().__init__(file=file, mime_type=mime_type, attributes=list(attributes or []), caption=caption, **kwargs)
+
+
+class InputMediaUploadedPhoto(Entity):
+    def __init__(self, file=None, caption=None, **kwargs):
+        super().__init__(file=file, caption=caption, **kwargs)
+
+
+class InputMediaDocument(Entity):
+    def __init__(self, id=None, access_hash=None, **kwargs):
+        super().__init__(id=id, access_hash=access_hash, **kwargs)
+
+
+class InputMediaPhoto(Entity):
+    def __init__(self, id=None, access_hash=None, **kwargs):
+        super().__init__(id=id, access_hash=access_hash, **kwargs)
+
+
+class Document(Entity):
+    pass
+
+
+class Photo(Entity):
+    pass
+
+
+class MessageMediaDocument(Entity):
+    pass
+
+
+class MessageMediaPhoto(Entity):
+    pass
+
+
+class MessageMediaWebPage(Entity):
+    pass
+
+
+class ReplyInlineMarkup(Entity):
+    pass
+
+
+class KeyboardButtonRow(Entity):
+    def __init__(self, buttons=None, **kwargs):
+        super().__init__(buttons=list(buttons or []), **kwargs)
+
+
+class KeyboardButtonCallback(Entity):
+    def __init__(self, text="", data=None, **kwargs):
+        super().__init__(text=text, data=data, **kwargs)
+
+
+class KeyboardButtonUrl(Entity):
+    def __init__(self, text="", url="", **kwargs):
+        super().__init__(text=text, url=url, **kwargs)
+
+
+class KeyboardButtonSwitchInline(Entity):
+    def __init__(self, text="", query="", **kwargs):
+        super().__init__(text=text, query=query, **kwargs)
+
+
+class MessageEntityBold(Entity):
+    pass
+
+
+class MessageEntityItalic(Entity):
+    pass
+
+
+class MessageEntityCode(Entity):
+    pass
+
+
+class MessageEntityPre(Entity):
+    pass
+
+
+class MessageEntityTextUrl(Entity):
+    pass
+
+
+class MessageEntityUrl(Entity):
+    pass
+
+
+def __getattr__(name):
+    if name.startswith("__"):
+        raise AttributeError(name)
+    cls = type(name, (Entity,), {"__module__": __name__})
+    globals()[name] = cls
+    return cls

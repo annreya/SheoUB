@@ -532,7 +532,7 @@ desc = "inline bot and auto-create status"
 [cmd.helphide]
 desc = "hide or show modules in help"
 [cmd.support]
-desc = "support and repository links"
+desc = "Repository and bug tracker links"
 [cmd.ubinfo]
 desc = "briefly about SheoUB"
 [cmd.setprefix]
@@ -654,8 +654,8 @@ desc = "clear logs"
 desc = "freeze the bot for the given number of seconds"
 
 [module.ai]
-desc = "built-in AI: requests, module security review and error fixing"
+desc = "AI: answers questions, checks modules and fixes errors"
 
 [cmd.ai]
-desc = "ask the built-in AI a question"
+desc = "Ask the AI"
 

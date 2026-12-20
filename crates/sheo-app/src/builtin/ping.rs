@@ -90,7 +90,7 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
             "Ошибка в custom_message: <code>{} </code>. Чтобы вывести фигурную скобку, напишите её дважды: {{{{ }}}}",
             escape_html(&name)
         );
-        let _ = ctx.account.tg.edit_html(peer, target_id, error).await;
+        let _ = ctx.account.tg.edit_html(peer, target_id, ctx.account.sanitize_html(error)).await;
         return Ok(());
     }
 

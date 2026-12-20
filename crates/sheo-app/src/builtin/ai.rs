@@ -36,11 +36,11 @@ impl Module for AiModule {
         }
         let prompt = ctx.args.trim();
         if prompt.is_empty() {
-            let html = "<b>AI</b>\nИспользование: <code>.ai &lt;запрос&gt;</code>\n\nДля проверки модулей ИИ должен быть настроен: <code>.cfg ai api_key &lt;ключ&gt;</code>, при необходимости <code>.cfg ai base_url …</code> и <code>.cfg ai model …</code> (или переменные <code>SHEO_AI_API_KEY</code>, <code>SHEO_AI_URL</code>, <code>SHEO_AI_MODEL</code>).";
+            let html = "<b>ИИ-помощник</b>\nНапиши вопрос после команды: <code>.ai что умеет этот модуль?</code>\n\nПо умолчанию используется локальный ИИ — <code>http://127.0.0.1:11434/v1</code>, модель <code>qwen2.5-0.5b-instruct</code>.\n\nМожно подключить бесплатный API (ключ выдаётся бесплатно):\n• OpenRouter — <code>https://openrouter.ai/api/v1</code>, модель с суффиксом <code>:free</code>\n• Groq — <code>https://api.groq.com/openai/v1</code>, например <code>llama-3.3-70b-versatile</code>\n• Google AI Studio — <code>https://generativelanguage.googleapis.com/v1beta/openai</code>, модель <code>gemini-2.0-flash</code>\n\nВсе настройки — в <code>.cfg ai</code>.";
             return answer_html(ctx, html.to_string()).await;
         }
         if resolve_ai(&ctx.account).is_none() {
-            let html = "<b>ИИ не настроен.</b>\nУкажите API-ключ командой <code>.cfg ai api_key &lt;ключ&gt;</code> или переменной окружения <code>SHEO_AI_API_KEY</code>.";
+            let html = "<b>ИИ выключен.</b>\nВключи его в <code>.cfg ai</code> → «ИИ-помощник».";
             return answer_html(ctx, html.to_string()).await;
         }
         match request_chat(
@@ -60,7 +60,7 @@ impl Module for AiModule {
             }
             Err(err) => {
                 let html = format!(
-                    "<b>Ошибка ИИ:</b> <code>{}</code>",
+                    "<b>ИИ не ответил:</b> <code>{}</code>\n\nПроверь, что локальный сервер запущен (<code>scripts/start-local-ai.ps1</code>) или укажи другой адрес и ключ в <code>.cfg ai</code>.",
                     escape_html(&err)
                 );
                 answer_html(ctx, html).await
@@ -97,28 +97,61 @@ fn store_string(account: &Arc<crate::runtime::AccountRuntime>, key: &str) -> Opt
         .filter(|value| !value.trim().is_empty())
 }
 
+fn is_local_endpoint(url: &str) -> bool {
+    let lower = url.to_lowercase();
+    lower.contains("127.0.0.1")
+        || lower.contains("localhost")
+        || lower.contains("0.0.0.0")
+        || lower.contains("::1")
+        || lower.contains("192.168.")
+        || lower.contains("10.0.")
+}
+
 fn resolve_ai(account: &Arc<crate::runtime::AccountRuntime>) -> Option<AiSettings> {
     if !store_bool(account, "ai.enabled", true) {
         return None;
     }
-    let api_key = store_string(account, "ai.api_key")
+    let mut api_key = store_string(account, "ai.api_key")
         .or_else(|| std::env::var("SHEO_AI_API_KEY").ok().filter(|v| !v.trim().is_empty()))
         .or_else(|| std::env::var("OPENAI_API_KEY").ok().filter(|v| !v.trim().is_empty()))
-        .or_else(|| std::env::var("DEEPSEEK_API_KEY").ok().filter(|v| !v.trim().is_empty()))?;
-    let deepseek_env = std::env::var("DEEPSEEK_API_KEY").ok().map(|v| !v.trim().is_empty()).unwrap_or(false);
-    let mut base = store_string(account, "ai.base_url")
+        .or_else(|| std::env::var("DEEPSEEK_API_KEY").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| std::env::var("OPENROUTER_API_KEY").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| std::env::var("GROQ_API_KEY").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| std::env::var("GEMINI_API_KEY").ok().filter(|v| !v.trim().is_empty()));
+    let explicit_base = store_string(account, "ai.base_url")
         .or_else(|| std::env::var("SHEO_AI_URL").ok().filter(|v| !v.trim().is_empty()))
         .or_else(|| std::env::var("OPENAI_BASE_URL").ok().filter(|v| !v.trim().is_empty()))
-        .unwrap_or_else(|| {
-            if deepseek_env && std::env::var("OPENAI_API_KEY").ok().map(|v| v.trim().is_empty()).unwrap_or(true) {
+        .or_else(|| {
+            if std::env::var("OPENROUTER_API_KEY").ok().map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                Some("https://openrouter.ai/api/v1".to_string())
+            } else if std::env::var("GROQ_API_KEY").ok().map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                Some("https://api.groq.com/openai/v1".to_string())
+            } else if std::env::var("GEMINI_API_KEY").ok().map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                Some("https://generativelanguage.googleapis.com/v1beta/openai".to_string())
+            } else {
+                None
+            }
+        });
+    let base = match explicit_base {
+        Some(base) => base,
+        None if api_key.is_none() => "http://127.0.0.1:11434/v1".to_string(),
+        None => {
+            if std::env::var("DEEPSEEK_API_KEY").ok().map(|v| !v.trim().is_empty()).unwrap_or(false)
+                && std::env::var("OPENAI_API_KEY").ok().map(|v| v.trim().is_empty()).unwrap_or(true)
+            {
                 "https://api.deepseek.com/v1".to_string()
             } else {
                 "https://api.openai.com/v1".to_string()
             }
-        });
-    base = base.trim().trim_end_matches('/').to_string();
+        }
+    };
+    let base = base.trim().trim_end_matches('/').to_string();
+    if is_local_endpoint(&base) && api_key.is_none() {
+        api_key = Some("local".to_string());
+    }
+    let api_key = api_key?;
     let endpoint = if base.ends_with("/chat/completions") {
-        base
+        base.clone()
     } else {
         format!("{base}/chat/completions")
     };
@@ -126,9 +159,20 @@ fn resolve_ai(account: &Arc<crate::runtime::AccountRuntime>) -> Option<AiSetting
         .or_else(|| std::env::var("SHEO_AI_MODEL").ok().filter(|v| !v.trim().is_empty()))
         .or_else(|| std::env::var("OPENAI_MODEL").ok().filter(|v| !v.trim().is_empty()))
         .or_else(|| std::env::var("DEEPSEEK_MODEL").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| std::env::var("OPENROUTER_MODEL").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| std::env::var("GROQ_MODEL").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| std::env::var("GEMINI_MODEL").ok().filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| {
-            if endpoint.contains("deepseek.com") {
+            if is_local_endpoint(&base) {
+                "qwen2.5-0.5b-instruct".to_string()
+            } else if endpoint.contains("deepseek.com") {
                 "deepseek-chat".to_string()
+            } else if endpoint.contains("openrouter.ai") {
+                "deepseek/deepseek-chat-v3-0324:free".to_string()
+            } else if endpoint.contains("groq.com") {
+                "llama-3.3-70b-versatile".to_string()
+            } else if endpoint.contains("generativelanguage.googleapis.com") {
+                "gemini-2.0-flash".to_string()
             } else {
                 "gpt-4o-mini".to_string()
             }
@@ -139,7 +183,6 @@ fn resolve_ai(account: &Arc<crate::runtime::AccountRuntime>) -> Option<AiSetting
         model,
     })
 }
-
 async fn request_chat(
     account: &Arc<crate::runtime::AccountRuntime>,
     system: &str,
@@ -168,10 +211,11 @@ async fn request_chat(
         "max_tokens": max_tokens,
         "stream": false
     });
-    let response = client
-        .post(&settings.endpoint)
-        .bearer_auth(&settings.api_key)
-        .json(&body)
+    let mut request = client.post(&settings.endpoint).json(&body);
+    if !settings.api_key.trim().is_empty() && settings.api_key != "local" {
+        request = request.bearer_auth(&settings.api_key);
+    }
+    let response = request
         .send()
         .await
         .map_err(|err| format!("сетевая ошибка: {err}"))?;

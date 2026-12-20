@@ -1,4 +1,4 @@
-use async_trait::async_trait;
+﻿use async_trait::async_trait;
 use sheo_core::Permission;
 
 use crate::registry::{CommandContext, CommandDef, Module};
@@ -17,7 +17,7 @@ impl Module for ConfigModule {
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("config", "hk.heroku_config._cls_doc")
+            CommandDef::new("config", "hk.heroku_config._cmd_doc_config")
                 .aliases(&["cfg", "fcfg"])
                 .permission(Permission::Owner),
         ]

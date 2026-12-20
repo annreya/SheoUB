@@ -1,4 +1,4 @@
-"""SheoUB host for Heroku (Python) userbot modules.
+﻿"""SheoUB host for Heroku (Python) userbot modules.
 
 Reads one JSON event from stdin, runs the matching module command through the
 `heroku` compatibility package and streams JSON calls/results back to Rust while
@@ -23,6 +23,9 @@ PROTOCOL_OUT = sys.stdout
 PROTOCOL_IN = sys.stdin
 sys.stdout = sys.stderr
 
+import importlib.abc
+import types as pytypes
+
 import herokutl
 import heroku
 from heroku import loader, types, utils
@@ -34,6 +37,71 @@ sys.modules.setdefault("telethon.tl.types", herokutl.tl.types)
 sys.modules.setdefault("telethon.tl.functions", herokutl.tl.functions)
 sys.modules.setdefault("hikkatl", herokutl)
 sys.modules.setdefault("hikka", heroku)
+
+
+class _GenericRequest(herokutl.types.Request):
+    def __init__(self, request_name, *args, **kwargs):
+        payload = dict(kwargs)
+        if len(args) == 1 and isinstance(args[0], dict):
+            payload.update(args[0])
+        elif args:
+            payload["args"] = list(args)
+        super().__init__(request_name, **payload)
+
+
+class _HerokuFuncModule(pytypes.ModuleType):
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        service = self.__name__.split(".")[-1]
+        method = name[:-7] if name.endswith("Request") else name
+        request_name = method if "." in method else f"{service}.{method}"
+        cls = type(
+            name,
+            (_GenericRequest,),
+            {
+                "__module__": self.__name__,
+                "__init__": lambda self, *args, _n=request_name, **kwargs: _GenericRequest.__init__(
+                    self, _n, *args, **kwargs
+                ),
+            },
+        )
+        setattr(self, name, cls)
+        return cls
+
+
+class _HerokuSubmoduleFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    PREFIXES = (
+        "herokutl.tl.functions.",
+        "herokutl.functions.",
+        "telethon.tl.functions.",
+        "telethon.functions.",
+        "hikkatl.tl.functions.",
+    )
+
+    def find_spec(self, fullname, path=None, target=None):
+        if any(fullname.startswith(prefix) for prefix in self.PREFIXES):
+            return importlib.util.spec_from_loader(fullname, self)
+        return None
+
+    def create_module(self, spec):
+        return _HerokuFuncModule(spec.name)
+
+    def exec_module(self, module):
+        return None
+
+
+sys.meta_path.append(_HerokuSubmoduleFinder())
+for _service in ("messages", "users", "photos", "upload", "stickers", "bots", "help", "payments", "phone"):
+    for _prefix in ("herokutl.tl.functions.", "telethon.tl.functions."):
+        _name = _prefix + _service
+        if _name not in sys.modules:
+            _mod = _HerokuFuncModule(_name)
+            sys.modules[_name] = _mod
+            _parent_name = _prefix.rstrip(".")
+            _parent = sys.modules.get(_parent_name)
+            if _parent is not None and not hasattr(_parent, _service):
+                setattr(_parent, _service, _mod)
 
 utils.set_protocol_stream(PROTOCOL_OUT)
 

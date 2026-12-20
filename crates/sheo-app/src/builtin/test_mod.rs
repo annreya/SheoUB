@@ -239,10 +239,28 @@ impl TestModule {
             &[&escape_html(&named_level), major, minor, patch, ""],
         );
         let caption = ctx.account.sanitize_text(html_to_plain(&caption_html));
-        ctx.account
-            .tg
-            .send_document(ctx.peer, &path, Some(caption), Some(ctx.message_id))
-            .await?;
+        match crate::forums::logs_topic(&ctx.account).await {
+            Ok((topic_peer, topic_id)) => {
+                ctx.account
+                    .tg
+                    .send_document(topic_peer, &path, Some(caption), Some(topic_id))
+                    .await?;
+                let confirmation = ctx.account.sanitize_text(hk_test(lang, "logs_sent_topic"));
+                let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+                ctx.account
+                    .tg
+                    .send_text(ctx.peer, confirmation, reply_to, false)
+                    .await?;
+            }
+            Err(err) => {
+                tracing::warn!("logs: cannot use service forum topic, falling back to chat: {err:#}");
+                let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+                ctx.account
+                    .tg
+                    .send_document(ctx.peer, &path, Some(caption), reply_to)
+                    .await?;
+            }
+        }
         Ok(())
     }
 

@@ -27,7 +27,10 @@ pub async fn start(account: Arc<AccountRuntime>) -> Option<Arc<BotApi>> {
         return None;
     }
     let api = match BotApi::new(&token, proxy.as_deref()) {
-        Ok(api) => Arc::new(api),
+        Ok(api) => {
+            api.set_premium(account.is_premium());
+            Arc::new(api)
+        }
         Err(err) => {
             warn!("inline bot: cannot create Bot API client: {err}");
             return None;

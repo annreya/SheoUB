@@ -289,6 +289,279 @@ impl AccountClient {
         Ok(sent)
     }
 
+    /// Sends a rich HTML message with an attached inline photo (`tg://photo?id=banner`).
+    pub async fn send_rich_photo(
+        &self,
+        peer: PeerRef,
+        html: String,
+        fallback: String,
+        reply_to: Option<i32>,
+        photo_bytes: &[u8],
+    ) -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join("gigatool").join("sheo-rich");
+        std::fs::create_dir_all(&dir)?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = dir.join(format!("rich-photo-{}-{nanos}.jpg", std::process::id()));
+        std::fs::write(&path, photo_bytes)?;
+        let uploaded = self.client.upload_file(&path).await;
+        let _ = std::fs::remove_file(&path);
+        let uploaded = uploaded.map_err(|err| anyhow::anyhow!("upload failed: {err}"))?;
+        let media = tl::enums::InputMedia::UploadedPhoto(tl::types::InputMediaUploadedPhoto {
+            spoiler: false,
+            live_photo: false,
+            file: uploaded.raw,
+            stickers: None,
+            ttl_seconds: None,
+            video: None,
+        });
+        let uploaded_media = self
+            .client
+            .invoke(&tl::functions::messages::UploadMedia {
+                business_connection_id: None,
+                peer: peer.into(),
+                media,
+            })
+            .await
+            .map_err(|err| anyhow::anyhow!("uploadMedia failed: {err}"))?;
+        let input_photo = match uploaded_media {
+            tl::enums::MessageMedia::Photo(media) => match media.photo {
+                Some(tl::enums::Photo::Photo(photo)) => tl::types::InputPhoto {
+                    id: photo.id,
+                    access_hash: photo.access_hash,
+                    file_reference: photo.file_reference,
+                },
+                _ => anyhow::bail!("uploadMedia returned no photo"),
+            },
+            _ => anyhow::bail!("uploadMedia returned unexpected media"),
+        };
+        let rich = tl::types::InputRichMessageHtml {
+            rtl: false,
+            noautolink: false,
+            html,
+            files: Some(vec![tl::enums::InputRichFile::Photo(
+                tl::types::InputRichFilePhoto {
+                    id: "banner".to_string(),
+                    photo: tl::enums::InputPhoto::Photo(input_photo),
+                },
+            )]),
+        };
+        let reply = reply_to.map(|id| {
+            tl::enums::InputReplyTo::Message(tl::types::InputReplyToMessage {
+                reply_to_msg_id: id,
+                top_msg_id: None,
+                reply_to_peer_id: None,
+                quote_text: None,
+                quote_entities: None,
+                quote_offset: None,
+                monoforum_peer_id: None,
+                todo_item_id: None,
+                poll_option: None,
+                quote_rich: None,
+            })
+        });
+        let random_id = ((nanos as u64) ^ ((std::process::id() as u64) << 32)) as i64;
+        let request = tl::functions::messages::SendMessage {
+            no_webpage: false,
+            silent: false,
+            background: false,
+            clear_draft: false,
+            noforwards: false,
+            update_stickersets_order: false,
+            invert_media: false,
+            allow_paid_floodskip: false,
+            peer: peer.into(),
+            reply_to: reply,
+            message: fallback,
+            random_id,
+            reply_markup: None,
+            entities: None,
+            schedule_date: None,
+            schedule_repeat_period: None,
+            send_as: None,
+            quick_reply_shortcut: None,
+            effect: None,
+            allow_paid_stars: None,
+            suggested_post: None,
+            rich_message: Some(tl::enums::InputRichMessage::Html(rich)),
+        };
+        self.client
+            .invoke(&request)
+            .await
+            .map_err(|err| anyhow::anyhow!("sendMessage rich photo failed: {err}"))?;
+        Ok(())
+    }
+
+    /// Sends a photo with an HTML-formatted caption (used when rich messages with media are not
+    /// available for user accounts).
+    pub async fn send_photo_html(
+        &self,
+        peer: PeerRef,
+        photo_bytes: &[u8],
+        html: String,
+        reply_to: Option<i32>,
+    ) -> anyhow::Result<ChatMessage> {
+        let dir = std::env::temp_dir().join("gigatool").join("sheo-photo");
+        std::fs::create_dir_all(&dir)?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = dir.join(format!("photo-{}-{nanos}.jpg", std::process::id()));
+        std::fs::write(&path, photo_bytes)?;
+        let uploaded = self.client.upload_file(&path).await;
+        let _ = std::fs::remove_file(&path);
+        let uploaded = uploaded.map_err(|err| anyhow::anyhow!("upload failed: {err}"))?;
+        let caption_html = strip_media_tags(&html);
+        let parsed = parse_html(&caption_html);
+        let mut text = parsed.text;
+        let mut entities = parsed.entities;
+        if text.chars().count() > 1024 {
+            text = text.chars().take(1024).collect();
+            entities.clear();
+        }
+        let mut message = InputMessage::new().photo(uploaded).reply_to(reply_to);
+        if !text.is_empty() {
+            message = message.text(text).fmt_entities(entities);
+        }
+        let sent = self.client.send_message(peer, message).await?;
+        Ok(sent)
+    }
+
+    /// Builds a channel peer reference from its id and cached access hash.
+    pub fn channel_ref(channel_id: i64, access_hash: i64) -> Option<PeerRef> {
+        let id = PeerId::channel(channel_id)?;
+        Some(PeerRef {
+            id,
+            auth: grammers_session::types::PeerAuth::from_hash(access_hash),
+        })
+    }
+
+    /// Creates a private forum-enabled channel owned by the account.
+    pub async fn create_forum_channel(
+        &self,
+        title: &str,
+        about: &str,
+    ) -> anyhow::Result<(i64, i64)> {
+        let updates = self
+            .client
+            .invoke(&tl::functions::channels::CreateChannel {
+                broadcast: false,
+                megagroup: true,
+                for_import: false,
+                forum: true,
+                title: title.to_string(),
+                about: about.to_string(),
+                geo_point: None,
+                address: None,
+                ttl_period: None,
+            })
+            .await
+            .map_err(|err| anyhow::anyhow!("createChannel failed: {err}"))?;
+        let tl::enums::Updates::Updates(updates) = updates else {
+            anyhow::bail!("createChannel returned no channel");
+        };
+        let mut created: Option<(i64, i64)> = None;
+        for chat in updates.chats {
+            if let tl::enums::Chat::Channel(channel) = chat {
+                if channel.title == title {
+                    created = Some((channel.id, channel.access_hash.unwrap_or(0)));
+                    break;
+                }
+            }
+        }
+        if let Some((id, hash)) = created {
+            let _ = self
+                .client
+                .invoke(&tl::functions::channels::ToggleForum {
+                    channel: tl::enums::InputChannel::Channel(tl::types::InputChannel {
+                        channel_id: id,
+                        access_hash: hash,
+                    }),
+                    enabled: true,
+                    tabs: true,
+                    sidebar: false,
+                })
+                .await;
+            return Ok((id, hash));
+        }
+        anyhow::bail!("createChannel: created channel not found in response")
+    }
+
+    /// Finds or creates a forum topic in the channel, returning its topic id.
+    pub async fn ensure_forum_topic(
+        &self,
+        peer: PeerRef,
+        title: &str,
+        description: Option<&str>,
+        icon_emoji_id: Option<i64>,
+    ) -> anyhow::Result<i32> {
+        let topics = self
+            .client
+            .invoke(&tl::functions::messages::GetForumTopics {
+                peer: peer.into(),
+                q: Some(title.to_string()),
+                icon_emoji_id: None,
+                closed: None,
+                offset_date: 0,
+                offset_id: 0,
+                offset_topic: 0,
+                limit: 100,
+            })
+            .await
+            .map_err(|err| anyhow::anyhow!("getForumTopics failed: {err}"))?;
+        if let tl::enums::messages::ForumTopics::Topics(topics) = topics {
+            for topic in topics.topics {
+                if let tl::enums::ForumTopic::Topic(topic) = topic {
+                    if topic.title == title {
+                        return Ok(topic.id);
+                    }
+                }
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let random_id = ((nanos as u64) ^ ((std::process::id() as u64) << 32) ^ 0x5deece66d) as i64;
+        let updates = self
+            .client
+            .invoke(&tl::functions::messages::CreateForumTopic {
+                title_missing: false,
+                peer: peer.into(),
+                title: title.to_string(),
+                icon_color: None,
+                icon_emoji_id,
+                random_id,
+                send_as: None,
+            })
+            .await
+            .map_err(|err| anyhow::anyhow!("createForumTopic failed: {err}"))?;
+        let mut topic_id = None;
+        if let tl::enums::Updates::Updates(updates) = updates {
+            for update in updates.updates {
+                match update {
+                    tl::enums::Update::MessageId(update) => topic_id = Some(update.id),
+                    tl::enums::Update::NewChannelMessage(update) => {
+                        topic_id = Some(update.message.id())
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let Some(topic_id) = topic_id else {
+            anyhow::bail!("createForumTopic: topic id not found in response");
+        };
+        if let Some(description) = description.filter(|text| !text.is_empty()) {
+            let _ = self
+                .send_text(peer, description.to_string(), Some(topic_id), true)
+                .await;
+        }
+        Ok(topic_id)
+    }
+
     /// Sends a plain-text message.
     pub async fn send_text(
         &self,
@@ -621,6 +894,41 @@ pub async fn import_string_session(session_string: &str, target_path: &Path) -> 
     Ok(dc_id)
 }
 
+/// Removes media blocks (`<figure>…</figure>` and standalone `<img …>`) from HTML.
+pub fn strip_media_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    loop {
+        let figure = rest.find("<figure");
+        let img = rest.find("<img");
+        let start = match (figure, img) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => {
+                out.push_str(rest);
+                break;
+            }
+        };
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        if tail.starts_with("<figure") {
+            if let Some(close) = tail.find("</figure>") {
+                rest = &tail[close + "</figure>".len()..];
+            } else if let Some(end) = tail.find('>') {
+                rest = &tail[end + 1..];
+            } else {
+                rest = "";
+            }
+        } else if let Some(end) = tail.find('>') {
+            rest = &tail[end + 1..];
+        } else {
+            rest = "";
+        }
+    }
+    out
+}
+
 /// Extracts the numeric user id of the message author.
 pub fn sender_user_id(message: &ChatMessage) -> Option<i64> {
     message.sender_id().and_then(|id| message_user_id(&id))
@@ -830,6 +1138,20 @@ fn text_of(text: &tl::enums::RichText) -> String {
         tl::enums::RichText::TextConcat(t) => t.texts.iter().map(text_of).collect::<Vec<_>>().join(""),
         tl::enums::RichText::TextSpoiler(t) => text_of(&t.text),
         tl::enums::RichText::TextMarked(t) => text_of(&t.text),
+        tl::enums::RichText::TextEmail(t) => text_of(&t.text),
+        tl::enums::RichText::TextSubscript(t) => text_of(&t.text),
+        tl::enums::RichText::TextSuperscript(t) => text_of(&t.text),
+        tl::enums::RichText::TextPhone(t) => text_of(&t.text),
+        tl::enums::RichText::TextAnchor(t) => text_of(&t.text),
+        tl::enums::RichText::TextMention(t) => text_of(&t.text),
+        tl::enums::RichText::TextHashtag(t) => text_of(&t.text),
+        tl::enums::RichText::TextBotCommand(t) => text_of(&t.text),
+        tl::enums::RichText::TextCashtag(t) => text_of(&t.text),
+        tl::enums::RichText::TextAutoUrl(t) => text_of(&t.text),
+        tl::enums::RichText::TextAutoEmail(t) => text_of(&t.text),
+        tl::enums::RichText::TextAutoPhone(t) => text_of(&t.text),
+        tl::enums::RichText::TextCustomEmoji(t) => t.alt.clone(),
+        tl::enums::RichText::TextMath(t) => t.source.clone(),
         _ => String::new(),
     }
 }

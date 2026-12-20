@@ -5,3 +5,5 @@ data/
 *.session-journal
 .env
 *.log
+__pycache__/
+*.pyc

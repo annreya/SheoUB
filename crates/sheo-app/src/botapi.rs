@@ -5,6 +5,8 @@
 //! edits the article in place through `editMessageText`/`rich_message` (by `inline_message_id`).
 //! The userbot process long-polls `getUpdates` and dispatches `callback_query`/`inline_query`.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -14,6 +16,7 @@ use tracing::debug;
 pub struct BotApi {
     http: reqwest::Client,
     token: String,
+    premium: Arc<AtomicBool>,
 }
 
 impl BotApi {
@@ -25,7 +28,28 @@ impl BotApi {
         Ok(Self {
             http: builder.build()?,
             token: token.trim().to_string(),
+            premium: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn set_premium(&self, premium: bool) {
+        self.premium.store(premium, Ordering::Relaxed);
+    }
+
+    fn sanitize_text(&self, text: &str) -> String {
+        if self.premium.load(Ordering::Relaxed) {
+            text.to_string()
+        } else {
+            sheo_core::util::strip_emojis(text)
+        }
+    }
+
+    fn sanitize_html(&self, html: &str) -> String {
+        if self.premium.load(Ordering::Relaxed) {
+            html.to_string()
+        } else {
+            sheo_core::util::strip_emojis_html(html)
+        }
     }
 
     async fn call(&self, method: &str, body: Value) -> anyhow::Result<Value> {
@@ -66,6 +90,7 @@ impl BotApi {
         text: &str,
         reply_markup: Option<Value>,
     ) -> anyhow::Result<i64> {
+        let text = self.sanitize_html(text);
         let mut body = json!({
             "chat_id": chat_id,
             "text": text,
@@ -86,6 +111,7 @@ impl BotApi {
         text: &str,
         reply_markup: Option<Value>,
     ) -> anyhow::Result<()> {
+        let text = self.sanitize_html(text);
         let mut body = json!({
             "chat_id": chat_id,
             "message_id": message_id,
@@ -109,6 +135,7 @@ impl BotApi {
     }
 
     pub async fn answer_callback(&self, callback_id: &str, text: &str, alert: bool) {
+        let text = self.sanitize_text(text);
         let body = json!({
             "callback_query_id": callback_id,
             "text": text,
@@ -132,7 +159,7 @@ impl BotApi {
             .mime_str("text/x-python")?;
         let form = reqwest::multipart::Form::new()
             .text("chat_id", chat_id.to_string())
-            .text("caption", caption.to_string())
+            .text("caption", self.sanitize_html(caption))
             .text("parse_mode", "HTML".to_string())
             .part("document", part);
         let response = self.http.post(&url).multipart(form).send().await?;
@@ -148,6 +175,7 @@ impl BotApi {
 
     /// Sends a Rich Message (article with blocks) via Bot API `sendRichMessage`.
     pub async fn send_rich_message(&self, chat_id: i64, html: &str) -> anyhow::Result<i64> {
+        let html = self.sanitize_html(html);
         let result = self
             .call(
                 "sendRichMessage",
@@ -195,6 +223,7 @@ impl BotApi {
 
     /// Edits a Rich Message via `editMessageText` with the `rich_message` field.
     pub async fn edit_rich_message(&self, chat_id: i64, message_id: i64, html: &str) -> anyhow::Result<()> {
+        let html = self.sanitize_html(html);
         let body = json!({
             "chat_id": chat_id,
             "message_id": message_id,
@@ -209,6 +238,7 @@ impl BotApi {
         inline_message_id: &str,
         html: &str,
     ) -> anyhow::Result<()> {
+        let html = self.sanitize_html(html);
         let body = json!({
             "inline_message_id": inline_message_id,
             "rich_message": { "html": html },

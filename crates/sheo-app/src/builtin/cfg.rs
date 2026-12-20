@@ -1,4 +1,4 @@
-﻿//! Port of Heroku `heroku_config.py`: interactive button configurator (`.cfg` / `.config`).
+//! Port of Heroku `heroku_config.py`: interactive button configurator (`.cfg` / `.config`).
 
 use std::sync::Arc;
 
@@ -22,13 +22,14 @@ enum Kind {
 
 struct Opt {
     id: &'static str,
-    doc: &'static str,
+    label: (&'static str, &'static str),
+    doc: (&'static str, &'static str),
     kind: Kind,
 }
 
 struct Mod {
     id: &'static str,
-    name: &'static str,
+    name: (&'static str, &'static str),
     options: &'static [Opt],
 }
 
@@ -36,272 +37,232 @@ static TG_LOG_LEVELS: &[&str] = &["ALL", "DEBUG", "INFO", "WARNING", "ERROR", "C
 static TRANSLATE_PROVIDERS: &[&str] = &["telegram", "google"];
 
 static DEFAULT_PING_MESSAGE: &str = "<tg-emoji emoji-id=5920515922505765329>⚡️</tg-emoji> <b>Отклик: </b><code>{ping}</code><b> мс</b>\n<tg-emoji emoji-id=5900104897885376843>🕓</tg-emoji> <b>Аптайм: </b><code>{uptime}</code>";
-static DEFAULT_INFO_BANNER: &str = "https://raw.githubusercontent.com/Heroku-userbot/assets/refs/heads/main/heroku_info.jpg";
+pub(crate) const DEFAULT_INFO_BANNER: &str = "https://raw.githubusercontent.com/annreya/SheoUB/main/assets/sheoub-banner.jpg";
+
+fn pick(lang: Lang, pair: &(&'static str, &'static str)) -> &'static str {
+    if lang == Lang::En { pair.1 } else { pair.0 }
+}
 
 static MODULES: &[Mod] = &[
     Mod {
         id: "ai",
-        name: "AI",
+        name: ("AI", "AI"),
         options: &[
             Opt {
                 id: "enabled",
-                doc: "Проверять модули встроенным ИИ перед загрузкой",
+                label: ("ИИ-помощник", "AI assistant"),
+                doc: ("Включает .ai и проверку модулей через ИИ", "Turns on .ai and AI module checks"),
                 kind: Kind::Bool { default: true },
             },
             Opt {
                 id: "check_malicious",
-                doc: "Анализировать модуль на возможный вредоносный код",
+                label: ("Проверка модулей", "Module safety check"),
+                doc: ("Смотреть, нет ли в коде загружаемого модуля чего-то опасного", "Check new modules for malicious code"),
                 kind: Kind::Bool { default: true },
             },
             Opt {
                 id: "fix_errors",
-                doc: "Предлагать исправить ошибки в модуле",
+                label: ("Исправление ошибок", "Fix errors"),
+                doc: ("Предлагать ИИ починить ошибки, найденные в модуле", "Let AI offer fixes for errors found in a module"),
                 kind: Kind::Bool { default: true },
             },
             Opt {
                 id: "model",
-                doc: "Модель ИИ (OpenAI-совместимый API)",
+                label: ("Модель", "Model"),
+                doc: ("Название модели. Например: qwen2.5-0.5b-instruct или gpt-4o-mini", "Model name, e.g. qwen2.5-0.5b-instruct or gpt-4o-mini"),
                 kind: Kind::OptionalText,
             },
             Opt {
                 id: "base_url",
-                doc: "URL ИИ-сервиса (OpenAI-совместимый /chat/completions)",
+                label: ("Адрес API", "API address"),
+                doc: ("Адрес API. Локальный ИИ: http://127.0.0.1:11434/v1. Бесплатно: OpenRouter, Groq, Google AI Studio", "API address. Local AI: http://127.0.0.1:11434/v1. Free: OpenRouter, Groq, Google AI Studio"),
                 kind: Kind::OptionalText,
             },
             Opt {
                 id: "api_key",
-                doc: "API-ключ ИИ-сервиса",
+                label: ("Ключ API", "API key"),
+                doc: ("Ключ выбранного сервиса. Для локального ИИ можно оставить пустым", "Service key. Can be empty for local AI"),
                 kind: Kind::Text { default: "", hidden: true },
             },
         ],
     },
     Mod {
         id: "help",
-        name: "Help",
+        name: ("Help", "Help"),
         options: &[
             Opt {
-                id: "core_emoji",
-                doc: "Core module bullet",
-                kind: Kind::Text { default: "<tg-emoji emoji-id=4974681956907221809>▪️</tg-emoji>", hidden: false },
+                id: "show_preview_in_help",
+                label: ("Баннеры модулей", "Module banners"),
+                doc: ("Показывать картинку-баннер в карточке модуля", "Show a banner image on module cards"),
+                kind: Kind::Bool { default: true },
             },
+        ],
+    },
+    Mod {
+        id: "info",
+        name: ("HerokuInfo", "HerokuInfo"),
+        options: &[
             Opt {
-                id: "plain_emoji",
-                doc: "Plain module bullet",
-                kind: Kind::Text { default: "<tg-emoji emoji-id=4974508259839836856>▪️</tg-emoji>", hidden: false },
-            },
-            Opt {
-                id: "empty_emoji",
-                doc: "Empty modules bullet",
-                kind: Kind::Text { default: "<tg-emoji emoji-id=5100652175172830068>🟠</tg-emoji>", hidden: false },
-            },
-            Opt {
-                id: "desc_icon",
-                doc: "Desc emoji",
-                kind: Kind::Text { default: "<tg-emoji emoji-id=5188377234380954537>🪐</tg-emoji>", hidden: false },
-            },
-            Opt {
-                id: "command_emoji",
-                doc: "Emoji for command",
-                kind: Kind::Text { default: "<tg-emoji emoji-id=5197195523794157505>▫️</tg-emoji>", hidden: false },
-            },
-            Opt {
-                id: "banner_url",
-                doc: "hk.help._cfg_banner_url",
+                id: "custom_message",
+                label: ("Свой текст .info", "Custom .info text"),
+                doc: ("Заменить текст .info своим. Можно вставить {me}, {uptime}, {ping} и другие поля", "Replace .info with your own text. Use {me}, {uptime}, {ping} and other fields"),
                 kind: Kind::OptionalText,
             },
             Opt {
-                id: "media_quote",
-                doc: "hk.help._cfg_media_quote",
+                id: "banner_url",
+                label: ("Баннер", "Banner"),
+                doc: ("Ссылка на картинку для .info и .ubinfo", "Image URL for .info and .ubinfo"),
+                kind: Kind::Text { default: DEFAULT_INFO_BANNER, hidden: false },
+            },
+            Opt {
+                id: "ping_emoji",
+                label: ("Эмодзи пинга", "Ping emoji"),
+                doc: ("Показывается, пока считается задержка ответа", "Shown while the reply delay is measured"),
+                kind: Kind::Text { default: "🪐", hidden: false },
+            },
+            Opt {
+                id: "rich_mode",
+                label: ("Красивый вывод", "Rich layout"),
+                doc: ("Показывать .info карточками с картинкой и нормальными переносами", "Show .info as neat cards with a banner and proper line breaks"),
+                kind: Kind::Bool { default: true },
+            },
+            Opt {
+                id: "quote_media",
+                label: ("Превью баннера", "Banner preview"),
+                doc: ("В обычном режиме показывать баннер как превью ссылки, а не как вложение", "In plain mode show the banner as a link preview instead of an attachment"),
                 kind: Kind::Bool { default: false },
             },
             Opt {
                 id: "invert_media",
-                doc: "hk.help._cfg_invert_media",
-                kind: Kind::Bool { default: false },
-            },
-            Opt {
-                id: "show_preview_in_help",
-                doc: "hk.help.show_preview_in_help",
-                kind: Kind::Bool { default: true },
-            },
-            Opt {
-                id: "rich_mode",
-                doc: "hk.help._cfg_rich_mode",
+                label: ("Баннер сверху", "Banner on top"),
+                doc: ("В обычном режиме ставить баннер перед текстом", "In plain mode place the banner before the text"),
                 kind: Kind::Bool { default: false },
             },
         ],
     },
     Mod {
-        id: "config",
-        name: "HerokuConfig",
-        options: &[Opt {
-            id: "cfg_emoji",
-            doc: "hk.heroku_config._cfg_emoji",
-            kind: Kind::Text { default: "🪐", hidden: false },
-        }],
-    },
-    Mod {
-        id: "info",
-        name: "HerokuInfo",
+        id: "loader",
+        name: ("Loader", "Loader"),
         options: &[
             Opt {
-                id: "custom_message",
-                doc: "hk.heroku_info._cfg_cst_msg",
+                id: "modules_repo",
+                label: ("Основной репозиторий", "Main repository"),
+                doc: ("Ссылка на корень репозитория с full.txt для загрузки модулей", "Repository root URL with full.txt for module downloads"),
+                kind: Kind::Text { default: "https://raw.githubusercontent.com/coddrago/modules/main", hidden: false },
+            },
+            Opt {
+                id: "additional_repos",
+                label: ("Дополнительные репозитории", "Additional repositories"),
+                doc: ("Дополнительные репозитории с full.txt, по одному в строке или через пробел", "Additional repositories with full.txt, separated by spaces"),
+                kind: Kind::Series { default: &[] },
+            },
+            Opt {
+                id: "basic_auth",
+                label: ("Авторизация репозитория", "Repository auth"),
+                doc: ("Логин:пароль для приватного репозитория. Оставьте пустым, если не нужно", "user:password for a private repository. Leave empty if not needed"),
                 kind: Kind::OptionalText,
-            },
-            Opt {
-                id: "banner_url",
-                doc: "hk.heroku_info._cfg_banner",
-                kind: Kind::Text { default: DEFAULT_INFO_BANNER, hidden: false },
-            },
-            Opt {
-                id: "ping_emoji",
-                doc: "hk.heroku_info.ping_emoji",
-                kind: Kind::Text { default: "🪐", hidden: false },
-            },
-            Opt {
-                id: "quote_media",
-                doc: "hk.heroku_info._cfg_quote_media",
-                kind: Kind::Bool { default: false },
-            },
-            Opt {
-                id: "invert_media",
-                doc: "hk.heroku_info._cfg_invert_media",
-                kind: Kind::Bool { default: false },
-            },
-            Opt {
-                id: "rich_mode",
-                doc: "hk.heroku_info._cfg_rich_mode",
-                kind: Kind::Bool { default: false },
             },
         ],
     },
     Mod {
         id: "settings",
-        name: "Settings",
+        name: ("Settings", "Settings"),
         options: &[
             Opt {
                 id: "allow_nonstandart_prefixes",
-                doc: "hk.settings._cfg_nonstandart_prefixes",
+                label: ("Необычные префиксы", "Custom prefixes"),
+                doc: ("Разрешить префиксы из нескольких символов и эмодзи", "Allow multi-character and emoji prefixes"),
                 kind: Kind::Bool { default: false },
             },
             Opt {
                 id: "alias_emoji",
-                doc: "hk.settings._cfg_alias_emoji",
+                label: ("Значок алиасов", "Alias bullet"),
+                doc: ("Чем помечать алиасы в списке .aliases", "Bullet used for aliases in .aliases"),
                 kind: Kind::Text { default: "<tg-emoji emoji-id=4974259868996207180>▪️</tg-emoji>", hidden: false },
-            },
-            Opt {
-                id: "rich_mode",
-                doc: "hk.settings._cfg_rich_mode",
-                kind: Kind::Bool { default: false },
-            },
-            Opt {
-                id: "keep_message_state",
-                doc: "hk.settings._cfg_keep_message_state",
-                kind: Kind::Bool { default: true },
             },
         ],
     },
     Mod {
         id: "test",
-        name: "Test",
+        name: ("Test", "Test"),
         options: &[
             Opt {
-                id: "force_send_all",
-                doc: "hk.test._cfg_force_send_all",
-                kind: Kind::Bool { default: false },
-            },
-            Opt {
-                id: "tglog_level",
-                doc: "hk.test._cfg_tglog_level",
-                kind: Kind::Choice { default: "ERROR", values: TG_LOG_LEVELS },
-            },
-            Opt {
-                id: "ignore_common",
-                doc: "hk.test._cfg_ignore_common",
-                kind: Kind::Bool { default: true },
-            },
-            Opt {
-                id: "disable_internet_warn",
-                doc: "hk.test._cfg_disable_internet_warn",
-                kind: Kind::Bool { default: false },
-            },
-            Opt {
                 id: "custom_message",
-                doc: "hk.test.configping",
+                label: ("Текст .ping", "Ping text"),
+                doc: ("Шаблон ответа .ping. Доступны {ping}, {uptime}, {hostname}, {user}, {platform}", "Ping reply template. Fields: {ping}, {uptime}, {hostname}, {user}, {platform}"),
                 kind: Kind::Text { default: DEFAULT_PING_MESSAGE, hidden: false },
             },
             Opt {
                 id: "hint",
-                doc: "hk.test.hint",
+                label: ("Подсказка", "Hint"),
+                doc: ("Иногда добавляется к .ping. Оставь пустым, чтобы убрать", "Sometimes appended to .ping. Leave empty to disable"),
                 kind: Kind::OptionalText,
             },
             Opt {
                 id: "ping_emoji",
-                doc: "hk.test.ping_emoji",
+                label: ("Эмодзи пинга", "Ping emoji"),
+                doc: ("Показывается, пока считается задержка ответа", "Shown while the reply delay is measured"),
                 kind: Kind::Text { default: "🪐", hidden: false },
             },
             Opt {
                 id: "banner_url",
-                doc: "hk.test.banner_url",
+                label: ("Баннер", "Banner"),
+                doc: ("Картинка для .ping, если в шаблоне есть {img}", "Image for .ping when the template uses {img}"),
                 kind: Kind::OptionalText,
-            },
-            Opt {
-                id: "quote_media",
-                doc: "hk.test._cfg_quote_media",
-                kind: Kind::Bool { default: false },
-            },
-            Opt {
-                id: "rich_mode",
-                doc: "hk.test._cfg_rich_mode",
-                kind: Kind::Bool { default: false },
-            },
-            Opt {
-                id: "invert_media",
-                doc: "hk.test._cfg_invert_media",
-                kind: Kind::Bool { default: false },
             },
         ],
     },
     Mod {
         id: "translate",
-        name: "Translator",
+        name: ("Translator", "Translator"),
         options: &[
             Opt {
                 id: "only_text",
-                doc: "hk.translate._cfg_only_text",
+                label: ("Только перевод", "Translation only"),
+                doc: ("Присылать только переведённый текст, без подписи", "Send only the translated text without a caption"),
                 kind: Kind::Bool { default: false },
             },
             Opt {
                 id: "provider",
-                doc: "hk.translate._cfg_provider",
+                label: ("Сервис перевода", "Translation service"),
+                doc: ("Кто переводит: Telegram или Google", "Translation provider: Telegram or Google"),
                 kind: Kind::Choice { default: "telegram", values: TRANSLATE_PROVIDERS },
             },
         ],
     },
 ];
-
 fn module_def(query: &str) -> Option<&'static Mod> {
     let clean = query.trim();
     MODULES.iter().find(|module| {
-        module.id.eq_ignore_ascii_case(clean) || module.name.eq_ignore_ascii_case(clean)
+        module.id.eq_ignore_ascii_case(clean)
+            || module.name.0.eq_ignore_ascii_case(clean)
+            || module.name.1.eq_ignore_ascii_case(clean)
     })
 }
 
 fn option_def(module: &'static Mod, id: &str) -> Option<&'static Opt> {
-    module.options.iter().find(|opt| opt.id.eq_ignore_ascii_case(id))
+    let clean = id.trim();
+    module.options.iter().find(|opt| {
+        opt.id.eq_ignore_ascii_case(clean)
+            || opt.label.0.eq_ignore_ascii_case(clean)
+            || opt.label.1.eq_ignore_ascii_case(clean)
+    })
 }
 
 fn hk(lang: Lang, key: &str) -> String {
     t(lang, &format!("hk.heroku_config.{key}"))
 }
 
-fn doc_text(lang: Lang, doc: &str) -> String {
-    if doc.starts_with("hk.") {
-        t(lang, doc)
-    } else {
-        doc.to_string()
-    }
+fn module_name(lang: Lang, module: &Mod) -> &'static str {
+    pick(lang, &module.name)
+}
+
+fn opt_label(lang: Lang, opt: &Opt) -> &'static str {
+    pick(lang, &opt.label)
+}
+
+fn opt_doc(lang: Lang, opt: &Opt) -> &'static str {
+    pick(lang, &opt.doc)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -536,11 +497,11 @@ pub fn render_core(account: &AccountRuntime) -> String {
     let mut html = hk(lang, "configure");
     html.push('\n');
     let mut names: Vec<&'static Mod> = MODULES.iter().collect();
-    names.sort_by_key(|module| module.name.to_lowercase());
+    names.sort_by_key(|module| module_name(lang, module).to_lowercase());
     for chunk in names.chunks(3) {
         let buttons: Vec<(String, String)> = chunk
             .iter()
-            .map(|module| (module.name.to_string(), format!("g:mod:{}", module.id)))
+            .map(|module| (module_name(lang, module).to_string(), format!("g:mod:{}", module.id)))
             .collect();
         html.push_str(&rich_button_row(&buttons));
         html.push('\n');
@@ -596,8 +557,8 @@ pub fn render_module(account: &AccountRuntime, module_id: &str) -> Option<String
         let value = get_val(account, module, opt);
         let hidden = is_hidden_opt(opt);
         lines.push(format!(
-            "<tg-emoji emoji-id=5253713110111365241>▫️</tg-emoji> <code>{}</code>: {}",
-            escape_html(opt.id),
+            "<tg-emoji emoji-id=5253713110111365241>▫️</tg-emoji> <b>{}</b>: {}",
+            escape_html(opt_label(lang, opt)),
             prep_value(&value, hidden, false)
         ));
     }
@@ -608,13 +569,13 @@ pub fn render_module(account: &AccountRuntime, module_id: &str) -> Option<String
     };
     let mut html = fill_placeholders(
         &hk(lang, "configuring_mod"),
-        &[&escape_html(module.name), &body],
+        &[&escape_html(module_name(lang, module)), &body],
     );
     html.push('\n');
     for chunk in module.options.chunks(2) {
         let buttons: Vec<(String, String)> = chunk
             .iter()
-            .map(|opt| (opt.id.to_string(), format!("g:opt:{}:{}", module.id, opt.id)))
+            .map(|opt| (opt_label(lang, opt).to_string(), format!("g:opt:{}:{}", module.id, opt.id)))
             .collect();
         html.push_str(&rich_button_row(&buttons));
         html.push('\n');
@@ -635,13 +596,13 @@ pub fn render_option(
     let current = get_val(account, module, opt);
     let default = default_val(opt);
     let hidden = is_hidden_opt(opt);
-    let doc = escape_html(&doc_text(lang, opt.doc));
+    let doc = escape_html(opt_doc(lang, opt));
     let typehint = hk(lang, "typehint").replace("{}", &escape_html(&validator_text(lang, opt)));
     let mut html = fill_placeholders(
         &hk(lang, "configuring_option"),
         &[
-            &escape_html(opt.id),
-            &escape_html(module.name),
+            &escape_html(opt_label(lang, opt)),
+            &escape_html(module_name(lang, module)),
             &doc,
             &prep_value(&default, hidden && !reveal, reveal),
             &prep_value(&current, hidden, reveal),
@@ -667,9 +628,9 @@ pub fn render_option(
         Kind::Bool { .. } => {
             let flag = matches!(current, Val::Bool(true));
             let label = if flag {
-                format!("❌ {} False", hk(lang, "set"))
+                if lang == Lang::En { "❌ Turn off".to_string() } else { "❌ Выключить".to_string() }
             } else {
-                format!("✅ {} True", hk(lang, "set"))
+                if lang == Lang::En { "✅ Turn on".to_string() } else { "✅ Включить".to_string() }
             };
             rows.push(button(
                 &label,
@@ -769,8 +730,8 @@ fn render_saved(account: &AccountRuntime, module: &Mod, opt: &Opt, reset: bool, 
     let mut html = fill_placeholders(
         &template,
         &[
-            &escape_html(opt.id),
-            &escape_html(module.name),
+            &escape_html(opt_label(lang, opt)),
+            &escape_html(module_name(lang, module)),
             &prep_value(&current, hidden, reveal),
         ],
     );
@@ -1049,12 +1010,12 @@ fn no_option_text(account: &AccountRuntime, module: &Mod, option: &str) -> Strin
     let options = module
         .options
         .iter()
-        .map(|opt| format!("<code>{}</code>", escape_html(opt.id)))
+        .map(|opt| format!("<code>{}</code>", escape_html(opt_label(lang, opt))))
         .collect::<Vec<_>>()
         .join(", ");
     fill_placeholders(
         &hk(lang, "no_option"),
-        &[&escape_html(module.name), &escape_html(option), &options],
+        &[&escape_html(module_name(lang, module)), &escape_html(option), &options],
     )
 }
 
@@ -1144,8 +1105,8 @@ pub async fn run_command(ctx: &CommandContext) -> anyhow::Result<()> {
                     let saved = fill_placeholders(
                         &hk(lang, "option_saved"),
                         &[
-                            &escape_html(opt.id),
-                            &escape_html(module.name),
+                            &escape_html(opt_label(lang, opt)),
+                            &escape_html(module_name(lang, module)),
                             &prep_value(&current, is_hidden_opt(opt), false),
                         ],
                     );

@@ -1,4 +1,4 @@
-"""Telethon-like error classes for Heroku modules running inside SheoUB."""
+﻿"""Telethon-like error classes for Heroku modules running inside SheoUB."""
 
 
 class RpcError(Exception):
@@ -119,3 +119,17 @@ class MediaCaptionTooLongError(RpcError):
 
 class ScamDetectionError(RpcError):
     pass
+
+
+class UsernameOccupiedError(RpcError):
+    pass
+
+
+def __getattr__(name):
+    if name.startswith("__"):
+        raise AttributeError(name)
+    if name.endswith("Error"):
+        cls = type(name, (RpcError,), {"__module__": __name__})
+        globals()[name] = cls
+        return cls
+    raise AttributeError(name)
