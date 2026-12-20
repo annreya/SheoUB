@@ -1,4 +1,4 @@
-﻿//! Account settings and the core management commands ported from the reference userbot:
+//! Account settings and the core management commands ported from the reference userbot:
 //! prefixes, aliases, command/module toggles, blacklists, database cleanup, installation guide.
 
 use std::collections::{BTreeMap, HashMap};
@@ -13,8 +13,6 @@ use sheo_ui::Page;
 use crate::registry::{CommandContext, CommandDef, Module};
 use crate::security_state::{load_sgroups, load_tsec_users, now_ts};
 use crate::targets::resolve_user_target;
-
-const TEXT_KEYS: [&str; 4] = ["brand", "sub_bullet", "icon.ok", "icon.err"];
 
 pub struct SettingsModule;
 
@@ -101,133 +99,6 @@ impl Module for SettingsModule {
 }
 
 impl SettingsModule {
-    #[allow(dead_code)]
-    async fn set(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let lang = ctx.lang;
-        let theme = ctx.account.theme();
-        let args = ctx.arg_list();
-        if args.len() < 2 {
-            let page = Page::new()
-                .h2(format!("{} {}", theme.icons.warn, t(lang, "settings.usage_title")))
-                .p(tf(lang, "settings.usage", &[("prefix", &ctx.account.prefix())]));
-            return ctx.reply_page(page).await;
-        }
-        let key = args[0].to_lowercase();
-        let mut value = args[1..].join(" ");
-
-        let lang_ok = matches!(value.to_lowercase().as_str(), "ru" | "en");
-
-        let store_key = match key.as_str() {
-            "prefix" => {
-                if value.is_empty() || value.chars().count() > 5 {
-                    return self.bad_value(ctx, "settings.prefix_limit").await;
-                }
-                "settings.prefix".to_string()
-            }
-            "lang" | "language" => {
-                if !lang_ok {
-                    return self.bad_value(ctx, "settings.lang_invalid").await;
-                }
-                "settings.lang".to_string()
-            }
-            "brand" => "theme.brand".to_string(),
-            "sub_bullet" => "theme.sub_bullet".to_string(),
-            "view" | "menu.view" => {
-                let mode = match value.trim().to_lowercase().as_str() {
-                    "rich" | "full" | "rich_mode" | "расширенный" => "rich",
-                    "plain" | "text" | "обычный" => "plain",
-                    _ => return self.bad_value(ctx, "settings.view_invalid").await,
-                };
-                value = mode.to_string();
-                "settings.view".to_string()
-            }
-            "help.columns" => {
-                if matches!(value.trim(), "1" | "2" | "3" | "4") {
-                    value = value.trim().to_string();
-                    "help.columns".to_string()
-                } else {
-                    return self.bad_value(ctx, "settings.help_columns_invalid").await;
-                }
-            }
-            "allow_nonstandart_prefixes" => {
-                let parsed = match value.to_lowercase().as_str() {
-                    "true" | "yes" | "1" | "on" | "да" => true,
-                    "false" | "no" | "0" | "off" | "нет" => false,
-                    _ => return self.bad_value(ctx, "settings.bad_value_bool").await,
-                };
-                {
-                    let mut store = ctx
-                        .account
-                        .store
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-                    store.set("settings.allow_nonstandart_prefixes", &parsed)?;
-                    store.save()?;
-                }
-                let page = Page::new()
-                    .h2(format!("{} {}", theme.icons.ok, t(lang, "settings.saved_title")))
-                    .p(tf(
-                        lang,
-                        "settings.saved",
-                        &[("key", &key), ("value", &value)],
-                    ));
-                return ctx.reply_page(page).await;
-            }
-            other => {
-                if let Some(icon) = other.strip_prefix("icon.") {
-                    if matches!(
-                        icon,
-                        "ok" | "err" | "info" | "warn" | "bullet" | "arrow" | "command" | "module" | "star" | "clock" | "user"
-                    ) {
-                        format!("theme.icons.{icon}")
-                    } else {
-                        return self.bad_key(ctx).await;
-                    }
-                } else {
-                    let _ = TEXT_KEYS;
-                    return self.bad_key(ctx).await;
-                }
-            }
-        };
-
-        {
-            let mut store = ctx
-                .account
-                .store
-                .lock()
-                .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            store.set(&store_key, &value)?;
-            store.save()?;
-        }
-
-        let page = Page::new()
-            .h2(format!("{} {}", theme.icons.ok, t(lang, "settings.saved_title")))
-            .p(tf(
-                lang,
-                "settings.saved",
-                &[("key", &key), ("value", &value)],
-            ));
-        ctx.reply_page(page).await
-    }
-
-    async fn bad_key(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let lang = ctx.lang;
-        let theme = ctx.account.theme();
-        let page = Page::new()
-            .h2(format!("{} {}", theme.icons.err, t(lang, "settings.bad_key_title")))
-            .p(t(lang, "settings.bad_key"));
-        ctx.reply_page(page).await
-    }
-
-    async fn bad_value(&self, ctx: &CommandContext, key: &str) -> anyhow::Result<()> {
-        let lang = ctx.lang;
-        let theme = ctx.account.theme();
-        let page = Page::new()
-            .h2(format!("{} {}", theme.icons.err, t(lang, "settings.bad_key_title")))
-            .p(t(lang, key));
-        ctx.reply_page(page).await
-    }
-
     async fn reply_tf(
         &self,
         ctx: &CommandContext,

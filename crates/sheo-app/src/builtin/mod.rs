@@ -1,4 +1,4 @@
-﻿pub mod ai;
+pub mod ai;
 pub mod backup;
 pub mod cfg;
 pub mod config_mod;
@@ -24,7 +24,7 @@ pub fn register_all(registry: &mut Registry) -> anyhow::Result<()> {
     registry.register(Arc::new(info::InfoModule))?;
     registry.register(Arc::new(settings::SettingsModule))?;
     registry.register(Arc::new(loader::LoaderModule))?;
-    registry.register(Arc::new(nonick::HerokuSettingsModule))?;
+    registry.register(Arc::new(nonick::ExtraSettingsModule))?;
     registry.register(Arc::new(security::SecurityModule))?;
     registry.register(Arc::new(backup::BackupModule))?;
     registry.register(Arc::new(config_mod::ConfigModule))?;

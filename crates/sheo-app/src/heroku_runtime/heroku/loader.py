@@ -35,7 +35,7 @@ class Library:
 
 class _Inline:
     def __getattr__(self, name):
-        raise RuntimeError("Inline forms are not supported by the SheoUB Heroku host yet")
+        raise RuntimeError("Inline forms are not supported by the SheoUB Python host yet")
 
 
 class CallableStrings(dict):

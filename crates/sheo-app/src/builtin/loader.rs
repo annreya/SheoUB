@@ -1068,7 +1068,7 @@ async fn send_module_panel(
     html: String,
 ) -> anyhow::Result<()> {
     let account = &ctx.account;
-    if account.rich_view() && account.bot_api().is_some() {
+    if account.bot_api().is_some() {
         if crate::inline_panel::send_article(
             account,
             ctx.peer,

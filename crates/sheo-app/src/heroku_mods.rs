@@ -1,4 +1,4 @@
-﻿//! Heroku (Python) module compatibility.
+//! Heroku (Python) module compatibility.
 //!
 //! `.py` modules written for the reference Python userbot are discovered in
 //! `<data>/heroku_modules/`. Their metadata (module name, description, commands, aliases)
@@ -1052,7 +1052,7 @@ async fn peer_for_chat(
     }
     Err(CallError::new(
         "ValueError",
-        format!("чат {chat_id} недоступен для Heroku-модуля"),
+        format!("чат {chat_id} недоступен для модуля"),
     ))
 }
 
@@ -1158,7 +1158,7 @@ pub async fn execute(
             .send_text(
                 event.peer,
                 account.sanitize_text(
-                    "Для Heroku-модулей нужен Python: установи его или задай SHEO_PYTHON."
+                    "Для Python-модулей нужен Python: установи его или задай SHEO_PYTHON."
                         .to_string(),
                 ),
                 Some(event.message_id),
@@ -1258,7 +1258,7 @@ pub async fn execute(
             if trimmed.is_empty() {
                 continue;
             }
-            debug!("heroku[{stem_for_log}] {trimmed}");
+            debug!("module[{stem_for_log}] {trimmed}");
             collected.push_str(trimmed);
             collected.push('\n');
             if collected.len() > 12000 {
@@ -1279,12 +1279,12 @@ pub async fn execute(
             Ok(Ok(Some(line))) => line,
             Ok(Ok(None)) => break,
             Ok(Err(err)) => {
-                warn!("heroku[{}] stdout read failed: {err}", module.stem);
+                warn!("module[{}] stdout read failed: {err}", module.stem);
                 break;
             }
             Err(_) => {
                 let _ = child.kill().await;
-                anyhow::bail!("Heroku-модуль не ответил вовремя");
+                anyhow::bail!("Python-модуль не ответил вовремя");
             }
         };
         let trimmed = line.trim();
@@ -1292,7 +1292,7 @@ pub async fn execute(
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            debug!("heroku[{}] {trimmed}", module.stem);
+            debug!("module[{}] {trimmed}", module.stem);
             continue;
         };
         match value.get("type").and_then(Value::as_str).unwrap_or("") {
@@ -1317,7 +1317,7 @@ pub async fn execute(
                     .unwrap_or("INFO")
                     .to_ascii_uppercase();
                 let message = value.get("message").and_then(Value::as_str).unwrap_or("");
-                let text = format!("heroku[{}] {message}", module.stem);
+                let text = format!("module[{}] {message}", module.stem);
                 match level.as_str() {
                     "ERROR" | "CRITICAL" => warn!("{text}"),
                     "WARNING" => warn!("{text}"),
@@ -1337,7 +1337,7 @@ pub async fn execute(
 
     let Some(response) = final_response else {
         let detail = truncate(stderr_text.trim(), 400);
-        anyhow::bail!("Python-хост Heroku-модуля завершился без ответа{}", if detail.is_empty() { String::new() } else { format!(": {detail}") });
+        anyhow::bail!("Python-хост модуля завершился без ответа{}", if detail.is_empty() { String::new() } else { format!(": {detail}") });
     };
 
     if let Some(db) = response.get("db").and_then(Value::as_object) {
@@ -1353,7 +1353,7 @@ pub async fn execute(
 
     if let Some(err) = response.get("error").and_then(Value::as_str) {
         if !err.trim().is_empty() {
-            let text = account.sanitize_text(format!("Ошибка Heroku-модуля «{}»: {err}", module.name));
+            let text = account.sanitize_text(format!("Ошибка модуля «{}»: {err}", module.name));
             let _ = account
                 .tg
                 .send_text(event.peer, text, Some(event.message_id), false)

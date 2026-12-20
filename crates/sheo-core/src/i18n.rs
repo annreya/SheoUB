@@ -57,7 +57,7 @@ fn catalogue(lang: Lang) -> &'static HashMap<String, String> {
 fn merge_heroku(out: &mut HashMap<String, String>, source: &str) {
     match toml::from_str::<toml::Value>(source) {
         Ok(value) => flatten("hk", &value, out),
-        Err(err) => tracing::error!("failed to parse Heroku language pack: {err}"),
+        Err(err) => tracing::error!("failed to parse SheoUB language pack: {err}"),
     }
 }
 
@@ -145,5 +145,17 @@ mod tests {
         assert_eq!(t(Lang::Ru, "hk.help.rich_commands"), "Команды");
         assert_eq!(t(Lang::En, "hk.help.rich_commands"), "Commands");
         assert!(t(Lang::Ru, "hk.loader.unloaded").contains("выгружен"));
+        for lang in [Lang::Ru, Lang::En] {
+            for key in [
+                "hk.$inline.invoke_failed",
+                "hk.$inline.invoke_failed_logs",
+                "error.grep_empty",
+                "hk.heroku_config.menu_closed",
+            ] {
+                let text = t(lang, key);
+                assert_ne!(text, key, "missing translation key {key}");
+            }
+            assert!(!t(lang, "hk.heroku_config.menu_closed").to_lowercase().contains("heroku"));
+        }
     }
 }

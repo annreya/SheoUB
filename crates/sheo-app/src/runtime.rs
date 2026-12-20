@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sheo_core::util::{html_to_plain, truncate};
-use sheo_core::{AppPaths, Config, Lang, Store, ThemeConfig};
+use sheo_core::{AppPaths, Config, Lang, Store, ThemeConfig, tf};
 use sheo_tl::{AccountClient, PeerRef, TlUser};
 use sheo_ui::Page;
 use tracing::{debug, warn};
@@ -240,20 +240,6 @@ impl AccountRuntime {
     /// Whether the logged-in account has Telegram Premium.
     pub fn is_premium(&self) -> bool {
         self.user.premium
-    }
-
-    /// Whether menus are rendered as Rich HTML articles (`settings.view` = rich|plain).
-    pub fn rich_view(&self) -> bool {
-        let mode = self
-            .store
-            .lock()
-            .ok()
-            .and_then(|store| store.get::<String>("settings.view"))
-            .unwrap_or_else(|| "rich".to_string());
-        !matches!(
-            mode.trim().to_lowercase().as_str(),
-            "plain" | "text" | "off" | "обычный"
-        )
     }
 
     /// Number of columns for help module buttons (`help.columns`, default 2).
@@ -493,6 +479,24 @@ impl AccountRuntime {
             .unwrap_or(false)
     }
 
+    /// Whether `| grep <text>` output filtering is enabled (`.settings` → Grep).
+    pub fn grep_enabled(&self) -> bool {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<bool>("settings.grep"))
+            .unwrap_or(false)
+    }
+
+    /// Whether command errors include details/traceback (`.settings` → InlineLogs).
+    pub fn inline_logs_enabled(&self) -> bool {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<bool>("settings.inlinelogs"))
+            .unwrap_or(true)
+    }
+
     /// Commands allowed in groups without a nickname mention.
     pub fn nonick_cmds(&self) -> Vec<String> {
         self.store
@@ -623,7 +627,7 @@ impl AccountRuntime {
         }
         let html = self.sanitize_html(page.render_html());
         let fallback = self.sanitize_text(truncate(&page.render_text(), 4000));
-        if self.rich_view() && self.bot_api().is_some() {
+        if self.bot_api().is_some() {
             let (title, description) = page_title_description(page, &fallback);
             if crate::inline_panel::send_article(self, peer, chat_id, &title, &description, html.clone())
                 .await
@@ -639,7 +643,37 @@ impl AccountRuntime {
 
     pub async fn reply_page(&self, ctx: &CommandContext, page: Page) -> anyhow::Result<()> {
         let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+        if ctx.grep.is_some() {
+            let html = page.render_html();
+            let fallback = page.render_text();
+            return self.reply_rich_html(ctx, html, fallback).await;
+        }
         self.send_page(ctx.peer, ctx.chat_id, &page, reply_to).await
+    }
+
+    /// Filters HTML/text output by `ctx.grep` when the user requested `| grep <pattern>`.
+    pub fn filter_grep(&self, ctx: &CommandContext, html: String, fallback: String) -> (String, String) {
+        let Some(pattern) = ctx.grep.as_deref().map(str::trim).filter(|value| !value.is_empty()) else {
+            return (html, fallback);
+        };
+        let plain = html_to_plain(&html);
+        let needle = pattern.to_lowercase();
+        let lines: Vec<&str> = plain
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && line.to_lowercase().contains(&needle))
+            .collect();
+        if lines.is_empty() {
+            let text = tf(ctx.lang, "error.grep_empty", &[("pattern", pattern)]);
+            return (format!("<p>{}</p>", sheo_core::util::escape_html(&text)), text);
+        }
+        let joined = lines.join("\n");
+        let filtered = format!(
+            "<p>{}</p>",
+            sheo_core::util::escape_html(&joined).replace('\n', "<br>")
+        );
+        let _ = fallback;
+        (filtered, joined)
     }
 
     pub async fn reply_text(&self, ctx: &CommandContext, text: String) -> anyhow::Result<()> {
@@ -647,21 +681,15 @@ impl AccountRuntime {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        if self.rich_view() {
-            let html = format!(
-                "<p>{}</p>",
-                sheo_core::util::escape_html(&text).replace('\n', "<br>")
-            );
-            return self.reply_rich_html(ctx, html, text).await;
-        }
-        let text = self.sanitize_text(text);
-        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-        self.tg.send_text(ctx.peer, text, reply_to, false).await?;
-        Ok(())
+        let html = format!(
+            "<p>{}</p>",
+            sheo_core::util::escape_html(&text).replace('\n', "<br>")
+        );
+        self.reply_rich_html(ctx, html, text).await
     }
 
-    /// Sends trusted HTML as a rich article through the inline bot (when `view` allows it)
-    /// or as plain text.
+    /// Sends trusted HTML as a rich article; falls back to formatted/plain text only when rich
+    /// delivery is unavailable.
     pub async fn reply_rich_html(
         &self,
         ctx: &CommandContext,
@@ -670,26 +698,25 @@ impl AccountRuntime {
     ) -> anyhow::Result<()> {
         let html = self.sanitize_html(html);
         let fallback = self.sanitize_text(fallback);
+        let (html, fallback) = self.filter_grep(ctx, html, fallback);
         let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-        if self.rich_view() {
-            let has_media = html.contains("<img") || html.contains("<figure");
-            if !has_media && self.bot_api().is_some() {
-                let (title, description) = html_title_description(&html, &fallback);
-                if crate::inline_panel::send_article(self, ctx.peer, ctx.chat_id, &title, &description, html.clone())
-                    .await
-                    .is_ok()
-                {
-                    return Ok(());
-                }
-            }
-            if self
-                .tg
-                .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
+        let has_media = html.contains("<img") || html.contains("<figure");
+        if !has_media && self.bot_api().is_some() {
+            let (title, description) = html_title_description(&html, &fallback);
+            if crate::inline_panel::send_article(self, ctx.peer, ctx.chat_id, &title, &description, html.clone())
                 .await
                 .is_ok()
             {
                 return Ok(());
             }
+        }
+        if self
+            .tg
+            .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
+            .await
+            .is_ok()
+        {
+            return Ok(());
         }
         self.tg
             .send_text(ctx.peer, fallback, reply_to, false)
@@ -697,8 +724,8 @@ impl AccountRuntime {
         Ok(())
     }
 
-    /// Answers a command by editing the originating outgoing message in place when possible
-    /// (Heroku `utils.answer` semantics), otherwise sends a new message.
+    /// Answers a command by editing the originating outgoing message in place when possible,
+    /// otherwise sends a new rich message.
     pub async fn answer_html(
         &self,
         ctx: &CommandContext,
@@ -707,50 +734,48 @@ impl AccountRuntime {
     ) -> anyhow::Result<()> {
         let html = self.sanitize_html(html);
         let fallback = self.sanitize_text(html_to_plain(&html));
-        if self.rich_view() {
-            if ctx.outgoing && ctx.message_id > 0 {
-                if self
-                    .tg
-                    .edit_rich(ctx.peer, ctx.message_id, html.clone(), Some(fallback.clone()))
-                    .await
-                    .is_ok()
-                {
-                    return Ok(());
-                }
-            }
-            let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-            let has_media = html.contains("<img") || html.contains("<figure");
-            if !has_media && self.bot_api().is_some() {
-                let (title, description) = html_title_description(&html, &fallback);
-                if crate::inline_panel::send_article(
-                    self,
-                    ctx.peer,
-                    ctx.chat_id,
-                    &title,
-                    &description,
-                    html.clone(),
-                )
-                .await
-                .is_ok()
-                {
-                    return Ok(());
-                }
-            }
+        let (html, fallback) = self.filter_grep(ctx, html, fallback);
+        if ctx.outgoing && ctx.message_id > 0 {
             if self
                 .tg
-                .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
+                .edit_rich(ctx.peer, ctx.message_id, html.clone(), Some(fallback.clone()))
                 .await
                 .is_ok()
             {
                 return Ok(());
             }
         }
+        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+        let has_media = html.contains("<img") || html.contains("<figure");
+        if !has_media && self.bot_api().is_some() {
+            let (title, description) = html_title_description(&html, &fallback);
+            if crate::inline_panel::send_article(
+                self,
+                ctx.peer,
+                ctx.chat_id,
+                &title,
+                &description,
+                html.clone(),
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        if self
+            .tg
+            .send_rich(ctx.peer, html.clone(), fallback.clone(), reply_to, false)
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
         if ctx.outgoing && ctx.message_id > 0 {
             if self.tg.edit_html(ctx.peer, ctx.message_id, html.clone()).await.is_ok() {
                 return Ok(());
             }
         }
-        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
         self.tg.send_html(ctx.peer, html, reply_to, false).await?;
         Ok(())
     }

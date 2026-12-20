@@ -53,7 +53,7 @@ pub async fn resolve_user_target(
     }
 }
 
-/// `<a href="tg://user?id=…">Name</a>` mention used in Heroku-style replies.
+/// `<a href="tg://user?id=…">Name</a>` mention used in formatted replies.
 pub fn user_mention_html(user: &UserInfo) -> String {
     format!(
         "<a href=\"tg://user?id={}\">{}</a>",

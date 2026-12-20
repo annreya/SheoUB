@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use grammers_client::update::Update;
 use grammers_tl_types as tl;
-use sheo_core::util::{layout_translate, match_prefix};
-use sheo_core::{AppPaths, Config, Lang, Store, tf};
+use sheo_core::util::{escape_html, html_to_plain, layout_translate, match_prefix};
+use sheo_core::{AppPaths, Config, Store, t};
 use sheo_tl::{AccountClient, PeerId, PeerRef, message_text};
 use tracing::{error, info, warn};
 
@@ -156,8 +156,12 @@ async fn handle_new_message(
     } else {
         sheo_tl::sender_user_id(message).unwrap_or(owner_id)
     };
-    // A pending value input from `.cfg` consumes the next plain outgoing message in the chat.
-    if outgoing && sender_for_prefix == owner_id && account.has_pending_input(chat) {
+    // A pending value input from `.cfg` consumes the next plain message from an owner/sudo user.
+    let privileged_sender = outgoing
+        || sender_for_prefix == owner_id
+        || account.owners_list().contains(&sender_for_prefix)
+        || account.sudo_list().contains(&sender_for_prefix);
+    if privileged_sender && account.has_pending_input(chat) {
         let prefixes_owner = account.prefixes_for(owner_id);
         let trimmed = original_text.trim_start();
         let looks_like_command = prefixes_owner
@@ -472,8 +476,15 @@ async fn execute_prefixed_command(
         invoked.clone()
     };
 
+    // `| grep <text>` filters command output when the Grep setting is enabled.
+    let grep = if account.grep_enabled() {
+        extract_grep_pattern(&mut args)
+    } else {
+        None
+    };
+
     let Some(command) = account.registry.find(&lookup_name) else {
-        // Not a built-in command: try Heroku (Python) modules.
+        // Not a built-in command: try Python modules.
         return run_heroku_command(
             account,
             peer,
@@ -566,22 +577,69 @@ async fn execute_prefixed_command(
         is_private: chat > 0,
         outgoing,
         lang: account.lang(),
+        grep,
     };
 
     match command.module.on_command(&ctx).await {
         Ok(()) => Ok(()),
         Err(err) => {
             error!("command `{}` failed: {err:#}", command.def.name);
-            let lang: Lang = ctx.lang;
-            let theme = account.theme();
-            let text = format!(
-                "{} {}",
-                theme.icons.err,
-                tf(lang, "error.command_failed", &[("error", &err.to_string())])
-            );
-            let _ = ctx.reply_text(text).await;
+            send_command_error(account, peer, reply_to, message_id, &err.to_string()).await;
             Ok(())
         }
+    }
+}
+
+/// Extracts a trailing `| grep <pattern>` from command arguments and returns the pattern.
+fn extract_grep_pattern(args: &mut String) -> Option<String> {
+    let pipe = args.rfind('|')?;
+    let after = args[pipe + 1..].trim_start();
+    let lower = after.to_lowercase();
+    if !lower.starts_with("grep") {
+        return None;
+    }
+    let rest = after[4..].trim();
+    if rest.is_empty() || !after[4..].starts_with(char::is_whitespace) {
+        return None;
+    }
+    let pattern = rest.to_string();
+    *args = args[..pipe].trim_end().to_string();
+    Some(pattern)
+}
+
+/// Sends a command error, respecting the InlineLogs setting (details vs short notice).
+async fn send_command_error(
+    account: &AccountRuntime,
+    peer: PeerRef,
+    reply_to: Option<i32>,
+    message_id: i32,
+    error_text: &str,
+) {
+    let lang = account.lang();
+    let detailed = account.inline_logs_enabled();
+    let template = t(
+        lang,
+        if detailed {
+            "hk.$inline.invoke_failed_logs"
+        } else {
+            "hk.$inline.invoke_failed"
+        },
+    );
+    let html = if detailed {
+        template.replacen("{}", &escape_html(error_text), 1)
+    } else {
+        template
+    };
+    let html = account.sanitize_html(html);
+    let fallback = account.sanitize_text(html_to_plain(&html));
+    let target = reply_to.or(if message_id > 0 { Some(message_id) } else { None });
+    if account
+        .tg
+        .send_html(peer, html, target, false)
+        .await
+        .is_err()
+    {
+        let _ = account.tg.send_text(peer, fallback, target, false).await;
     }
 }
 
@@ -606,7 +664,7 @@ async fn run_heroku_command(
     let outgoing = sender_id == owner_id;
     // Heroku modules are owner-only by default (same default security mask as the reference).
     if sender_id != owner_id && !account.owners_list().contains(&sender_id) {
-        tracing::debug!("Heroku command {invoked} denied for sender {sender_id}");
+        tracing::debug!("Python command {invoked} denied for sender {sender_id}");
         return Ok(());
     }
     if account
@@ -617,7 +675,7 @@ async fn run_heroku_command(
         return Ok(());
     }
     if account.is_denied(sender_id, chat, invoked, &module.stem) {
-        tracing::debug!("Heroku command {invoked} denied by tsec");
+        tracing::debug!("Python command {invoked} denied by tsec");
         return Ok(());
     }
     if !outgoing && chat < 0 && !mentioned_account(original_text, account) {
@@ -629,7 +687,7 @@ async fn run_heroku_command(
             || account.nonick_users().contains(&sender_id)
             || account.nonick_chats().contains(&chat);
         if !allowed {
-            tracing::debug!("Heroku command {invoked} ignored: NoNick is off and the account is not mentioned");
+            tracing::debug!("Python command {invoked} ignored: NoNick is off and the account is not mentioned");
             return Ok(());
         }
     }
@@ -648,23 +706,15 @@ async fn run_heroku_command(
     let task_account = std::sync::Arc::clone(account);
     tokio::spawn(async move {
         if let Err(err) = crate::heroku_mods::execute(&task_account, &module, &event).await {
-            warn!("Heroku module {} failed: {err:#}", module.name);
-            let lang = task_account.lang();
-            let theme = task_account.theme();
-            let text = task_account.sanitize_text(format!(
-                "{} {}",
-                theme.icons.err,
-                tf(
-                    lang,
-                    "error.command_failed",
-                    &[("error", &err.to_string())]
-                )
-            ));
-            let target_reply = reply_to.or(if message_id > 0 { Some(message_id) } else { None });
-            let _ = task_account
-                .tg
-                .send_text(peer, text, target_reply, false)
-                .await;
+            warn!("Python module {} failed: {err:#}", module.name);
+            send_command_error(
+                &task_account,
+                peer,
+                reply_to,
+                message_id,
+                &err.to_string(),
+            )
+            .await;
         }
     });
     Ok(())

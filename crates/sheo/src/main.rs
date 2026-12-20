@@ -1,4 +1,4 @@
-﻿use std::io::Write;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -548,6 +548,14 @@ fn drain_observed(rx: &mut mpsc::UnboundedReceiver<ObservedMessage>) {
     while rx.try_recv().is_ok() {}
 }
 
+fn stored_bool(account: &AccountRuntime, key: &str) -> Option<bool> {
+    account
+        .store
+        .lock()
+        .ok()
+        .and_then(|store| store.get::<bool>(key))
+}
+
 /// Recognizes replies produced by SheoUB selftest runs in Saved Messages.
 fn looks_like_sheo_test_artifact(text: &str) -> bool {
     if text.contains("SheoUB") {
@@ -801,6 +809,95 @@ async fn cmd_selftest(
         "Настройки",
     )
     .await;
+    // `.settings` toggles must change the stored flags and survive two clicks (on -> off/off -> on).
+    {
+        drain_observed(&mut rx);
+        match account
+            .tg
+            .send_text(peer, ".settings".to_string(), None, false)
+            .await
+        {
+            Ok(sent) => {
+                to_delete.push(sent.id());
+                match wait_match(&mut rx, Duration::from_secs(15), |msg| {
+                    msg.rich && msg.id != sent.id() && msg.text.contains("Настройки")
+                })
+                .await
+                {
+                    Some(hit) => {
+                        to_delete.push(hit.id);
+                        let toggles = [
+                            ("NoNick", "settings.no_nickname", false),
+                            ("Grep", "settings.grep", false),
+                            ("InlineLogs", "settings.inlinelogs", true),
+                        ];
+                        for (label, key, default) in toggles {
+                            let button = hit
+                                .buttons
+                                .iter()
+                                .find(|(text, _)| text.contains(label))
+                                .cloned();
+                            let Some((_, data)) = button else {
+                                report.add(
+                                    &format!(".settings → {label}"),
+                                    false,
+                                    0,
+                                    "кнопка не найдена".to_string(),
+                                );
+                                continue;
+                            };
+                            let initial = stored_bool(&account, key).unwrap_or(default);
+                            let mut ok = true;
+                            let mut note = "переключатель меняет настройку".to_string();
+                            for expected in [!initial, initial] {
+                                if account
+                                    .tg
+                                    .click_rich_button(peer, hit.id, data.clone())
+                                    .await
+                                    .is_err()
+                                {
+                                    ok = false;
+                                    note = "клик не отправлен".to_string();
+                                    break;
+                                }
+                                if wait_match(&mut rx, Duration::from_secs(10), |msg| {
+                                    msg.id == hit.id && msg.edited
+                                })
+                                .await
+                                .is_none()
+                                {
+                                    ok = false;
+                                    note = "панель не обновилась".to_string();
+                                    break;
+                                }
+                                if stored_bool(&account, key) != Some(expected) {
+                                    ok = false;
+                                    note = format!(
+                                        "в store {key}={:?}, ожидалось {expected}",
+                                        stored_bool(&account, key)
+                                    );
+                                    break;
+                                }
+                            }
+                            report.add(&format!(".settings → {label}"), ok, 0, note);
+                        }
+                    }
+                    None => report.add(
+                        ".settings → кнопки",
+                        false,
+                        0,
+                        "нет rich-панели .settings".to_string(),
+                    ),
+                }
+            }
+            Err(err) => report.add(
+                ".settings → кнопки",
+                false,
+                0,
+                format!("ошибка отправки: {err}"),
+            ),
+        }
+    }
     run_command_step(
         &account,
         peer,
@@ -821,6 +918,125 @@ async fn cmd_selftest(
         "Выберите параметр для модуля",
     )
     .await;
+    // Every `.cfg` module/option supports setting a value and resetting it to the default.
+    let cfg_checks: [(&str, &str, &str); 7] = [
+        (
+            "ai",
+            ".cfg ai enabled false && check_malicious false && fix_errors false && model test-model && base_url http://127.0.0.1:9/v1 && api_key sk-test",
+            ".cfg ai enabled reset && check_malicious reset && fix_errors reset && model reset && base_url reset && api_key reset",
+        ),
+        (
+            "help",
+            ".cfg help show_preview_in_help false && columns 3",
+            ".cfg help show_preview_in_help reset && columns reset",
+        ),
+        (
+            "info",
+            ".cfg info custom_message test {ping} && banner_url https://example.com/b.png && ping_emoji X",
+            ".cfg info custom_message reset && banner_url reset && ping_emoji reset",
+        ),
+        (
+            "loader",
+            ".cfg loader modules_repo https://example.com/repo && additional_repos https://a.example https://b.example && basic_auth user:pass",
+            ".cfg loader modules_repo reset && additional_repos reset && basic_auth reset",
+        ),
+        (
+            "settings",
+            ".cfg settings allow_nonstandart_prefixes true && alias_emoji *",
+            ".cfg settings allow_nonstandart_prefixes reset && alias_emoji reset",
+        ),
+        (
+            "test",
+            ".cfg test custom_message test {ping} && hint hint && ping_emoji X && banner_url https://example.com/p.jpg",
+            ".cfg test custom_message reset && hint reset && ping_emoji reset && banner_url reset",
+        ),
+        (
+            "translate",
+            ".cfg translate only_text true && provider google",
+            ".cfg translate only_text reset && provider reset",
+        ),
+    ];
+    for (module, set_cmd, reset_cmd) in cfg_checks {
+        run_command_step(
+            &account,
+            peer,
+            &mut rx,
+            &mut to_delete,
+            &mut report,
+            set_cmd,
+            "сохранен",
+        )
+        .await;
+        run_command_step(
+            &account,
+            peer,
+            &mut rx,
+            &mut to_delete,
+            &mut report,
+            reset_cmd,
+            "сброшен",
+        )
+        .await;
+        let _ = module;
+    }
+    // Grep setting: `| grep <text>` must keep only matching lines.
+    {
+        let previous = stored_bool(&account, "settings.grep");
+        if let Ok(mut store) = account.store.lock() {
+            let _ = store.set("settings.grep", &true);
+            let _ = store.save();
+        }
+        drain_observed(&mut rx);
+        match account
+            .tg
+            .send_text(peer, ".ping | grep Отклик".to_string(), None, false)
+            .await
+        {
+            Ok(sent) => {
+                to_delete.push(sent.id());
+                match wait_match(&mut rx, Duration::from_secs(15), |msg| {
+                    (msg.id != sent.id() || msg.edited)
+                        && msg.text.contains("Отклик")
+                        && !msg.text.contains("Аптайм")
+                })
+                .await
+                {
+                    Some(hit) => {
+                        to_delete.push(hit.id);
+                        report.add(
+                            ".ping | grep Отклик",
+                            true,
+                            0,
+                            format!("«{}…»", truncate(&hit.text.replace('\n', " "), 60)),
+                        );
+                    }
+                    None => report.add(
+                        ".ping | grep Отклик",
+                        false,
+                        0,
+                        "фильтр не применился".to_string(),
+                    ),
+                }
+            }
+            Err(err) => report.add(
+                ".ping | grep Отклик",
+                false,
+                0,
+                format!("ошибка отправки: {err}"),
+            ),
+        }
+        if let Ok(mut store) = account.store.lock() {
+            match previous {
+                Some(value) => {
+                    let _ = store.set("settings.grep", &value);
+                }
+                None => {
+                    store.remove("settings.grep");
+                }
+            }
+            let _ = store.save();
+        }
+    }
     run_command_step(
         &account,
         peer,
@@ -928,7 +1144,7 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".logs debug -f",
-        "Логи Heroku",
+        "Логи SheoUB",
     )
     .await;
     run_command_step(

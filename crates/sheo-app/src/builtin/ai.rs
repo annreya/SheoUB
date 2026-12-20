@@ -1,4 +1,4 @@
-﻿//! Built-in AI assistant: `.ai` chat, module security review and automatic error fixing.
+//! Built-in AI assistant: `.ai` chat, module security review and automatic error fixing.
 
 use std::sync::Arc;
 
@@ -267,7 +267,7 @@ struct Review {
 
 async fn review_code(account: &Arc<crate::runtime::AccountRuntime>, source: &str, file_name: &str) -> Result<Review, String> {
     let truncated: String = source.chars().take(120_000).collect();
-    let system = "Ты — эксперт по безопасности Telegram-юзерботов (Heroku-совместимые Python-модули). \
+    let system = "Ты — эксперт по безопасности Telegram-юзерботов (SheoUB-совместимые Python-модули). \
 Проанализируй код модуля на вредоносное поведение: кража сессий/токенов/паролей/файлов пользователя, отправка данных на сторонние серверы, \
 обфусцированный код и exec/eval, скачивание и запуск внешнего кода, массовая рассылка/спам, самораспространение, удаление или шифрование файлов, \
 майнинг, скрытая слежка, обход разрешений. Также найди явные ошибки кода (синтаксис, несуществующие импорты, ошибки времени выполнения). \
@@ -323,7 +323,7 @@ fn parse_review(text: &str) -> (bool, String, String) {
 
 async fn fix_code(account: &Arc<crate::runtime::AccountRuntime>, source: &str, error: &str) -> Result<String, String> {
     let truncated: String = source.chars().take(120_000).collect();
-    let system = "Ты исправляешь Python-модуль для Heroku-совместимого юзербота. \
+    let system = "Ты исправляешь Python-модуль для SheoUB-совместимого юзербота. \
 Верни ТОЛЬКО исправленный код модуля без markdown-разметки и без пояснений. Сохрани класс модуля, декораторы @loader.command, \
 strings, meta-комментарии и исходную функциональность. Исправь указанную ошибку и совместимость с loader.Module / utils.";
     let user = format!("Ошибка:\n{error}\n\nКод модуля:\n```python\n{truncated}\n```");

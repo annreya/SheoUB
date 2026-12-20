@@ -1,4 +1,4 @@
-//! Port of Heroku `inline_stuff.py` commands (`ch_heroku_bot`, `ch_bot_token`).
+//! Inline bot management commands.
 
 use async_trait::async_trait;
 use sheo_core::util::escape_html;
@@ -20,7 +20,7 @@ impl Module for InlineStuffModule {
 
     fn commands(&self) -> Vec<CommandDef> {
         vec![
-            CommandDef::new("ch_heroku_bot", "hk.inline_stuff._cmd_doc_ch_heroku_bot")
+            CommandDef::new("ch_bot_username", "hk.inline_stuff._cmd_doc_ch_bot_username")
                 .permission(Permission::Owner),
             CommandDef::new("ch_bot_token", "hk.inline_stuff._cmd_doc_ch_bot_token")
                 .permission(Permission::Owner),
@@ -29,7 +29,7 @@ impl Module for InlineStuffModule {
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
-            "ch_heroku_bot" => self.change_username(ctx).await,
+            "ch_bot_username" => self.change_username(ctx).await,
             "ch_bot_token" => self.change_token(ctx).await,
             _ => Ok(()),
         }

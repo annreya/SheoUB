@@ -22,17 +22,10 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
             _ => None,
         })
     };
-    let config_bool = |key: &str, default: bool| -> bool {
-        store_value(key)
-            .and_then(|value| value.as_bool())
-            .unwrap_or(default)
-    };
-
     let ping_emoji = config_string("test.ping_emoji").unwrap_or_else(|| "🪐".to_string());
     let template = config_string("test.custom_message").unwrap_or_else(|| DEFAULT_TEMPLATE.to_string());
     let hint = config_string("test.hint").unwrap_or_default();
     let banner_url = config_string("test.banner_url").unwrap_or_default();
-    let rich_mode = config_bool("test.rich_mode", false);
 
     let mut initial = ctx.account.sanitize_text(ping_emoji);
     if initial.trim().is_empty() {
@@ -65,7 +58,7 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
     } else {
         hint.clone()
     };
-    let img = if rich_mode && !banner_url.is_empty() {
+    let img = if !banner_url.is_empty() {
         format!("<img src=\"{}\"/>", escape_html(&banner_url))
     } else {
         String::new()
@@ -102,34 +95,33 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
     let fallback = ctx
         .account
         .sanitize_text(sheo_core::util::html_to_plain(&message));
-    if ctx.account.rich_view() {
-        if ctx
-            .account
-            .tg
-            .edit_rich(peer, target_id, rich.clone(), Some(fallback.clone()))
-            .await
-            .is_ok()
+    let (rich, fallback) = ctx.account.filter_grep(ctx, rich, fallback);
+    if ctx
+        .account
+        .tg
+        .edit_rich(peer, target_id, rich.clone(), Some(fallback.clone()))
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    if ctx.account.bot_api().is_some() {
+        let title = "Ping";
+        let plain = sheo_core::util::html_to_plain(&rich);
+        let desc = plain.lines().next().unwrap_or("Ping").to_string();
+        if crate::inline_panel::send_article(
+            &ctx.account,
+            ctx.peer,
+            ctx.chat_id,
+            title,
+            &sheo_core::util::truncate(&desc, 120),
+            rich.clone(),
+        )
+        .await
+        .is_ok()
         {
+            let _ = ctx.account.tg.delete_message(peer, target_id).await;
             return Ok(());
-        }
-        if ctx.account.bot_api().is_some() {
-            let title = "Ping";
-            let plain = sheo_core::util::html_to_plain(&rich);
-            let desc = plain.lines().next().unwrap_or("Ping").to_string();
-            if crate::inline_panel::send_article(
-                &ctx.account,
-                ctx.peer,
-                ctx.chat_id,
-                title,
-                &sheo_core::util::truncate(&desc, 120),
-                rich.clone(),
-            )
-            .await
-            .is_ok()
-            {
-                let _ = ctx.account.tg.delete_message(peer, target_id).await;
-                return Ok(());
-            }
         }
     }
     let html = ctx.account.sanitize_html(message);
@@ -137,7 +129,6 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
         let fallback = ctx.account.sanitize_text(sheo_core::util::html_to_plain(&html));
         let _ = ctx.account.tg.edit_html(peer, target_id, fallback).await;
     }
-    let _ = rich_mode;
     Ok(())
 }
 

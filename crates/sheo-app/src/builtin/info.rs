@@ -1,4 +1,4 @@
-﻿//! Port of Heroku `heroku_info.py`.
+//! Port of Heroku `heroku_info.py`.
 
 use std::time::Instant;
 
@@ -47,15 +47,6 @@ fn store_string(account: &crate::runtime::AccountRuntime, key: &str) -> Option<S
         .lock()
         .ok()
         .and_then(|store| store.get::<String>(key))
-}
-
-fn store_bool(account: &crate::runtime::AccountRuntime, key: &str, default: bool) -> bool {
-    account
-        .store
-        .lock()
-        .ok()
-        .and_then(|store| store.get::<bool>(key))
-        .unwrap_or(default)
 }
 
 fn os_name() -> String {
@@ -120,13 +111,13 @@ async fn fetch_banner_bytes(
 async fn send_info_html(
     ctx: &CommandContext,
     html: String,
-    rich: bool,
     photo: Option<Vec<u8>>,
     banner_url: &str,
 ) -> anyhow::Result<()> {
     let account = &ctx.account;
     let html = account.sanitize_html(html);
     let fallback = account.sanitize_text(html_to_plain(&html));
+    let (html, fallback) = account.filter_grep(ctx, html, fallback);
     let reply_to = if ctx.message_id > 0 {
         Some(ctx.message_id)
     } else {
@@ -140,8 +131,7 @@ async fn send_info_html(
     } else {
         html.clone()
     };
-    if rich {
-        if let Some(bytes) = photo {
+    if let Some(bytes) = photo {
             match account
                 .tg
                 .send_photo_html(ctx.peer, &bytes, external.clone(), reply_to)
@@ -186,7 +176,6 @@ async fn send_info_html(
             Ok(_) => return Ok(()),
             Err(err) => tracing::warn!("info: rich send failed: {err:#}"),
         }
-    }
     match account
         .tg
         .send_html(ctx.peer, external.clone(), reply_to, false)
@@ -206,14 +195,10 @@ impl InfoModule {
     async fn ubinfo(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let account = &ctx.account;
-        let rich_mode = store_bool(account, "info.rich_mode", true);
         let banner = store_string(account, "info.banner_url")
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_BANNER.to_string());
         let text = t(lang, "hk.heroku_info.desc");
-        if !rich_mode {
-            return send_info_html(ctx, text, false, None, &banner).await;
-        }
         let mut html = String::new();
         if !banner.trim().is_empty() {
             html.push_str("<figure><img src=\"tg://photo?id=banner\"/></figure>\n");
@@ -230,29 +215,21 @@ impl InfoModule {
         } else {
             fetch_banner_bytes(account, &banner).await
         };
-        send_info_html(ctx, html, true, photo, &banner).await
+        send_info_html(ctx, html, photo, &banner).await
     }
 
     async fn info(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let start = Instant::now();
         let lang = ctx.lang;
         let account = &ctx.account;
-        let rich_mode = store_bool(account, "info.rich_mode", true);
         let banner_url = store_string(account, "info.banner_url")
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_BANNER.to_string());
         let custom_message = store_string(account, "info.custom_message")
             .filter(|value| !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("none"));
-        let template = custom_message.clone().unwrap_or_else(|| {
-            t(
-                lang,
-                if rich_mode {
-                    "hk.heroku_info.rich_info_message"
-                } else {
-                    "hk.heroku_info.info_message"
-                },
-            )
-        });
+        let template = custom_message
+            .clone()
+            .unwrap_or_else(|| t(lang, "hk.heroku_info.rich_info_message"));
         let ping_emoji = store_string(account, "info.ping_emoji").unwrap_or_else(|| "🪐".to_string());
         if custom_message
             .as_deref()
@@ -283,7 +260,7 @@ impl InfoModule {
             .or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "unknown".to_string());
         let upd = t(lang, "hk.heroku_info.up-to-date");
         let banner_trimmed = banner_url.trim().to_string();
-        let img = if rich_mode && !banner_trimmed.is_empty() {
+        let img = if !banner_trimmed.is_empty() {
             "<img src=\"tg://photo?id=banner\"/>".to_string()
         } else {
             String::new()
@@ -355,28 +332,14 @@ impl InfoModule {
         };
         let mut html = fill(&template, custom_message.is_some());
         html = html.replace("<figure></figure>", "").replace("<figure>\n</figure>", "");
-        if rich_mode && custom_message.is_some() {
+        if custom_message.is_some() {
             html = html.replace("\r\n", "<br>").replace('\n', "<br>");
-        }
-        if !rich_mode {
-            let quote_media = store_bool(account, "info.quote_media", false);
-            let invert_media = store_bool(account, "info.invert_media", false);
-            if quote_media && !banner_trimmed.is_empty() {
-                let link = format!("<a href=\"{}\"> </a>", escape_attr(&banner_trimmed));
-                if invert_media {
-                    html = format!("{link}\n{html}");
-                } else {
-                    html.push('\n');
-                    html.push_str(&link);
-                }
-            }
-            return send_info_html(ctx, html, false, None, &banner_trimmed).await;
         }
         let photo = if !banner_trimmed.is_empty() && html.contains("tg://photo?id=banner") {
             fetch_banner_bytes(account, &banner_trimmed).await
         } else {
             None
         };
-        send_info_html(ctx, html, true, photo, &banner_trimmed).await
+        send_info_html(ctx, html, photo, &banner_trimmed).await
     }
 }

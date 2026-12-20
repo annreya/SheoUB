@@ -1,4 +1,4 @@
-﻿//! Port of Heroku `heroku_settings.py`: `.settings` inline menu and NoNick commands.
+//! `.settings` inline menu and NoNick commands.
 
 use std::sync::Arc;
 
@@ -10,12 +10,12 @@ use crate::botapi::BotApi;
 use crate::registry::{CommandContext, CommandDef, Module};
 use crate::runtime::AccountRuntime;
 
-pub struct HerokuSettingsModule;
+pub struct ExtraSettingsModule;
 
 #[async_trait]
-impl Module for HerokuSettingsModule {
+impl Module for ExtraSettingsModule {
     fn name(&self) -> &'static str {
-        "heroku_settings"
+        "extra_settings"
     }
 
     fn description_key(&self) -> &'static str {
@@ -82,7 +82,7 @@ fn store_set_bool(account: &AccountRuntime, key: &str, value: bool) -> anyhow::R
     Ok(())
 }
 
-impl HerokuSettingsModule {
+impl ExtraSettingsModule {
     async fn settings(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let html = render_settings_menu(&ctx.account);
         let fallback = sheo_core::util::html_to_plain(&ctx.account.sanitize_html(html.clone()));
@@ -278,32 +278,22 @@ pub fn render_settings_menu(account: &AccountRuntime) -> String {
     let no_nickname = account.no_nickname();
     let grep = store_bool(account, "settings.grep", false);
     let inlinelogs = store_bool(account, "settings.inlinelogs", true);
-    let suggest = store_bool(account, "settings.suggest_subscribe", true);
     let mut html = hk(lang, "inline_settings");
     html.push('\n');
     html.push_str(&rich_row(&[
         (
-            format!("{} NoNick", if no_nickname { "✅" } else { "🚫" }),
+            format!("{} NoNick", if no_nickname { "✓" } else { "○" }),
             "g:menu:nonick".to_string(),
         ),
         (
-            format!("{} Grep", if grep { "✅" } else { "🚫" }),
+            format!("{} Grep", if grep { "✓" } else { "○" }),
             "g:menu:grep".to_string(),
         ),
         (
-            format!("{} InlineLogs", if inlinelogs { "✅" } else { "🚫" }),
+            format!("{} InlineLogs", if inlinelogs { "✓" } else { "○" }),
             "g:menu:inlinelogs".to_string(),
         ),
     ]));
-    html.push('\n');
-    html.push_str(&rich_row(&[(
-        if suggest {
-            hk(lang, "suggest_subscribe")
-        } else {
-            hk(lang, "do_not_suggest_subscribe")
-        },
-        "g:menu:subscribe".to_string(),
-    )]));
     html.push('\n');
     html.push_str(&rich_row(&[(
         hk(lang, "close_menu"),
@@ -340,11 +330,6 @@ pub async fn handle_menu_callback(
         "inlinelogs" => {
             let now = !store_bool(account, "settings.inlinelogs", true);
             store_set_bool(account, "settings.inlinelogs", now)?;
-            api.answer_callback(cb_id, &hk(lang, "setting_saved"), false).await;
-        }
-        "subscribe" => {
-            let now = !store_bool(account, "settings.suggest_subscribe", true);
-            store_set_bool(account, "settings.suggest_subscribe", now)?;
             api.answer_callback(cb_id, &hk(lang, "setting_saved"), false).await;
         }
         _ => {

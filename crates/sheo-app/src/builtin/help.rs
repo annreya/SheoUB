@@ -95,7 +95,11 @@ fn collect_modules(account: &AccountRuntime) -> Vec<ModEntry> {
         out.push(ModEntry {
             key: format!("n:{}", module.name()),
             hidden_key: module.name().to_string(),
-            name: module.name().to_string(),
+            name: if module.name() == "heroku_settings" {
+                "extra_settings".to_string()
+            } else {
+                module.name().to_string()
+            },
             description: t(lang, module.description_key()),
             icon: theme.icons.module.clone(),
             heroku: None,
@@ -158,8 +162,6 @@ fn fill(template: &str, args: &[&str]) -> String {
     out.push_str(rest);
     out
 }
-
-const HELP_PAGE_SIZE: usize = 28;
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct HelpFilter {
@@ -287,25 +289,14 @@ fn render_home(
     loaded.sort_by_key(|entry| entry.name.to_lowercase());
     let core_total = core.len();
     let loaded_total = loaded.len();
-    let ordered: Vec<&ModEntry> = core.into_iter().chain(loaded).collect();
-    let page_count = ordered.len().div_ceil(HELP_PAGE_SIZE).max(1);
-    let page = page.min(page_count - 1);
-    let start = page * HELP_PAGE_SIZE;
-    let page_entries: Vec<&ModEntry> = ordered
-        .into_iter()
-        .skip(start)
-        .take(HELP_PAGE_SIZE)
-        .collect();
-
-    let core_buttons: Vec<(String, String)> = page_entries
+    let _ = page;
+    let core_buttons: Vec<(String, String)> = core
         .iter()
-        .filter(|entry| is_service(entry))
-        .map(|entry| module_button(entry, scope, page, filter))
+        .map(|entry| module_button(entry, scope, 0, filter))
         .collect();
-    let loaded_buttons: Vec<(String, String)> = page_entries
+    let loaded_buttons: Vec<(String, String)> = loaded
         .iter()
-        .filter(|entry| !is_service(entry))
-        .map(|entry| module_button(entry, scope, page, filter))
+        .map(|entry| module_button(entry, scope, 0, filter))
         .collect();
 
     if !core_buttons.is_empty() {
@@ -332,30 +323,6 @@ fn render_home(
             "<p><b>{}</b></p>\n",
             esc(&hk(lang, "help", "rich_modules"))
         ));
-    }
-    if page_count > 1 {
-        let indicator = fill(
-            &t(lang, "help.page_indicator"),
-            &[&(page + 1).to_string(), &page_count.to_string()],
-        );
-        html.push_str(&format!("<p>{}</p>\n", esc(&indicator)));
-        let mut nav: Vec<(String, String)> = Vec::new();
-        if page > 0 {
-            nav.push((
-                t(lang, "help.prev_page"),
-                format!("h:home:{scope}:{}{}", page - 1, filter.suffix()),
-            ));
-        }
-        if page + 1 < page_count {
-            nav.push((
-                t(lang, "help.next_page"),
-                format!("h:home:{scope}:{}{}", page + 1, filter.suffix()),
-            ));
-        }
-        if !nav.is_empty() {
-            html.push_str(&rich_button_row(&nav));
-            html.push('\n');
-        }
     }
     account.sanitize_html(html)
 }
@@ -1089,8 +1056,7 @@ impl HelpModule {
 
         if query.is_empty() {
             // Rich article with rich buttons is posted into this very chat via the inline bot.
-            if ctx.account.rich_view()
-                && ctx.account.bot_api().is_some()
+            if ctx.account.bot_api().is_some()
                 && open_help_panel(&ctx.account, ctx.peer, ctx.chat_id, filter)
                     .await
                     .is_ok()
@@ -1099,7 +1065,7 @@ impl HelpModule {
             }
         }
 
-        if !query.is_empty() && ctx.account.rich_view() && ctx.account.bot_api().is_some() {
+        if !query.is_empty() && ctx.account.bot_api().is_some() {
             let module_key = if let Some(module) = ctx.registry.module_by_name(&query) {
                 Some(format!("n:{}", module.name()))
             } else {
@@ -1297,7 +1263,7 @@ impl HelpModule {
             }
             page = page.details(
                 format!(
-                    "🐍 {} — Heroku-модуль{}",
+                    "🐍 {} — Python-модуль{}",
                     module.name,
                     if module.disabled { " ⛔" } else { "" }
                 ),

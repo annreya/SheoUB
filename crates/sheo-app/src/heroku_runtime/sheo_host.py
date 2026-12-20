@@ -1,4 +1,4 @@
-﻿"""SheoUB host for Heroku (Python) userbot modules.
+"""SheoUB host for Heroku (Python) userbot modules.
 
 Reads one JSON event from stdin, runs the matching module command through the
 `heroku` compatibility package and streams JSON calls/results back to Rust while
@@ -212,7 +212,7 @@ class ClientStub:
         )
 
     async def get_messages(self, *args, **kwargs):
-        raise RuntimeError("client.get_messages is not supported by SheoUB's Heroku host yet")
+        raise RuntimeError("client.get_messages is not supported by SheoUB's Python host yet")
 
     async def delete_messages(self, entity, message_ids, **kwargs):
         ids = message_ids if isinstance(message_ids, (list, tuple)) else [message_ids]
@@ -239,7 +239,7 @@ class ClientStub:
         args_data = getattr(request, "args", None)
         if not name:
             raise RuntimeError(
-                "unsupported client call: only herokutl request shims are available"
+                "unsupported client call: only compatibility request shims are available"
             )
         if hasattr(request, "to_payload"):
             payload = request.to_payload()

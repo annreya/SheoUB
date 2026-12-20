@@ -33,7 +33,6 @@ struct Mod {
     options: &'static [Opt],
 }
 
-static TG_LOG_LEVELS: &[&str] = &["ALL", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "DISABLE"];
 static TRANSLATE_PROVIDERS: &[&str] = &["telegram", "google"];
 
 static DEFAULT_PING_MESSAGE: &str = "<tg-emoji emoji-id=5920515922505765329>⚡️</tg-emoji> <b>Отклик: </b><code>{ping}</code><b> мс</b>\n<tg-emoji emoji-id=5900104897885376843>🕓</tg-emoji> <b>Аптайм: </b><code>{uptime}</code>";
@@ -93,14 +92,20 @@ static MODULES: &[Mod] = &[
             Opt {
                 id: "show_preview_in_help",
                 label: ("Баннеры модулей", "Module banners"),
-                doc: ("Показывать картинку-баннер в карточке модуля", "Show a banner image on module cards"),
+                doc: ("Показывать ссылку на баннер в карточке модуля", "Show a banner link on module cards"),
                 kind: Kind::Bool { default: true },
+            },
+            Opt {
+                id: "columns",
+                label: ("Кнопок в ряд", "Buttons per row"),
+                doc: ("Сколько кнопок модулей размещать в одной строке в .help (1-4)", "How many module buttons fit in one .help row (1-4)"),
+                kind: Kind::Choice { default: "2", values: &["1", "2", "3", "4"] },
             },
         ],
     },
     Mod {
         id: "info",
-        name: ("HerokuInfo", "HerokuInfo"),
+        name: ("Info", "Info"),
         options: &[
             Opt {
                 id: "custom_message",
@@ -119,24 +124,6 @@ static MODULES: &[Mod] = &[
                 label: ("Эмодзи пинга", "Ping emoji"),
                 doc: ("Показывается, пока считается задержка ответа", "Shown while the reply delay is measured"),
                 kind: Kind::Text { default: "🪐", hidden: false },
-            },
-            Opt {
-                id: "rich_mode",
-                label: ("Красивый вывод", "Rich layout"),
-                doc: ("Показывать .info карточками с картинкой и нормальными переносами", "Show .info as neat cards with a banner and proper line breaks"),
-                kind: Kind::Bool { default: true },
-            },
-            Opt {
-                id: "quote_media",
-                label: ("Превью баннера", "Banner preview"),
-                doc: ("В обычном режиме показывать баннер как превью ссылки, а не как вложение", "In plain mode show the banner as a link preview instead of an attachment"),
-                kind: Kind::Bool { default: false },
-            },
-            Opt {
-                id: "invert_media",
-                label: ("Баннер сверху", "Banner on top"),
-                doc: ("В обычном режиме ставить баннер перед текстом", "In plain mode place the banner before the text"),
-                kind: Kind::Bool { default: false },
             },
         ],
     },
@@ -658,7 +645,7 @@ pub fn render_option(
                 let buttons: Vec<(String, String)> = chunk
                     .iter()
                     .map(|value| {
-                        let icon = if current_text.eq_ignore_ascii_case(value) { "☑️" } else { "⚪️" };
+                        let icon = if current_text.eq_ignore_ascii_case(value) { "✓" } else { "○" };
                         let shown = if value.chars().count() < 20 {
                             value.to_string()
                         } else {
@@ -834,7 +821,7 @@ pub async fn handle_callback(
                 inline_message_id,
                 chat_id,
                 message_id,
-                "<p>😌 Меню закрыто</p>",
+                &format!("<p>{}</p>", hk(lang, "menu_closed")),
             )
             .await;
             return Ok(());
@@ -981,6 +968,7 @@ pub async fn send_menu(
 ) -> anyhow::Result<()> {
     let html = account.sanitize_html(html);
     let fallback = account.sanitize_text(fallback);
+    let (html, fallback) = account.filter_grep(ctx, html, fallback);
     if account.bot_api().is_some() {
         let plain = sheo_core::util::html_to_plain(&html);
         let mut lines = plain.lines().filter(|line| !line.trim().is_empty());
@@ -1099,11 +1087,19 @@ pub async fn run_command(ctx: &CommandContext) -> anyhow::Result<()> {
                 )
                 .await;
             };
-            match set_val(account, module, opt, &value) {
-                Ok(_) => {
-                    let current = get_val(account, module, opt);
+            let reset_requested = matches!(
+                value.trim().to_lowercase().as_str(),
+                "reset" | "сброс" | "default" | "по умолчанию"
+            );
+            let result = if reset_requested {
+                reset_val(account, module, opt).map(|_| get_val(account, module, opt))
+            } else {
+                set_val(account, module, opt, &value)
+            };
+            match result {
+                Ok(current) => {
                     let saved = fill_placeholders(
-                        &hk(lang, "option_saved"),
+                        &hk(lang, if reset_requested { "option_reset" } else { "option_saved" }),
                         &[
                             &escape_html(opt_label(lang, opt)),
                             &escape_html(module_name(lang, module)),

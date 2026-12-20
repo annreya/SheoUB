@@ -1,4 +1,4 @@
-﻿# SheoUB — English language pack (fallback: Russian)
+# SheoUB — English language pack (fallback: Russian)
 
 [common]
 enabled = "enabled"
@@ -6,6 +6,7 @@ disabled = "disabled"
 
 [error]
 command_failed = "Command failed: {error}"
+grep_empty = "No lines containing \"{pattern}\""
 
 [perm]
 owner = "owner"
@@ -37,7 +38,7 @@ support_issues = "Issues"
 ui_title = "Help"
 ui_intro = "Modules: {modules} · hidden: {hidden} · commands: {commands}"
 ui_pick = "Tap a module to open its card:"
-ui_unloaded = "Unloaded Heroku modules: {count} (heroku_modules/unloaded)"
+ui_unloaded = "Unloaded Python modules: {count} (unloaded folder)"
 page_indicator = "Page {}/{}"
 prev_page = "◀️ Back"
 next_page = "Next ▶️"
@@ -51,14 +52,14 @@ ui_enable = "✅ Enable"
 ui_unload = "📤 Unload"
 ui_type = "Type"
 ui_type_native = "built-in module"
-ui_type_heroku = "Heroku module (Python)"
+ui_type_heroku = "Python module"
 ui_status = "Status"
 ui_hidden_mark = "hidden from help"
 ui_commands = "Commands"
 ui_no_commands = "This module has no commands."
 ui_no_description = "No description."
 ui_banner = "Module banner"
-ui_file_caption = "📄 Heroku module file <b>{name}</b>"
+ui_file_caption = "📄 Module file <b>{name}</b>"
 panel_sent = "The interactive help menu was sent to the chat with {bot}."
 panel_sent_plain = "The interactive help menu was sent to the chat with the inline bot."
 toast_owner_only = "Only the owner can manage help."
@@ -66,7 +67,7 @@ toast_hidden = "Module hidden from help."
 toast_shown = "Module is visible in help again."
 toast_disabled = "Module disabled."
 toast_enabled = "Module enabled."
-toast_unloaded = "Module unloaded: the file was moved to heroku_modules/unloaded."
+toast_unloaded = "Module unloaded: the file was moved to the unloaded folder."
 toast_unload_failed = "Failed to unload: {error}"
 toast_native_file = "A built-in module cannot be sent as a file."
 toast_native_unload = "A built-in module cannot be unloaded — disable it instead."
@@ -129,10 +130,6 @@ icon_module = "Icon: module"
 icon_star = "Icon: star"
 icon_clock = "Icon: clock"
 icon_user = "Icon: user"
-view = "Menu view"
-view_rich = "rich (Rich HTML)"
-view_plain = "plain text"
-view_invalid = "view: specify rich or plain."
 columns = "Help columns"
 plugins = "WASM plugins"
 usage_title = "Settings"
@@ -629,16 +626,16 @@ desc = "allow a command to work without a mention"
 desc = "NoNick commands list"
 
 [cmd.loadmod]
-desc = "load a Heroku module from a .py file (reply to the file)"
+desc = "load a Python module from a .py file (reply to the file)"
 
 [cmd.unloadmod]
-desc = "unload a Heroku module"
+desc = "unload a Python module"
 
 [cmd.ml]
 desc = "send the module file"
 
 [cmd.clearmodules]
-desc = "unload all Heroku modules"
+desc = "unload all Python modules"
 
 [module.test]
 desc = "logs and service commands"

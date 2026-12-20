@@ -67,6 +67,8 @@ pub struct CommandContext {
     pub is_private: bool,
     pub outgoing: bool,
     pub lang: Lang,
+    /// Pattern from `| grep <text>` when the Grep setting is enabled.
+    pub grep: Option<String>,
 }
 
 impl CommandContext {
