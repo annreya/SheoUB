@@ -114,7 +114,19 @@ fn collect_modules(account: &AccountRuntime) -> Vec<ModEntry> {
         let commands = module
             .commands
             .iter()
-            .map(|command| (format!("{prefix}{}", command.name), command.description.clone()))
+            .map(|command| {
+                let mut label = format!("{prefix}{}", command.name);
+                if !command.aliases.is_empty() {
+                    let aliases = command
+                        .aliases
+                        .iter()
+                        .map(|alias| format!("{prefix}{alias}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    label.push_str(&format!(" ({aliases})"));
+                }
+                (label, command.description.clone())
+            })
             .collect();
         out.push(ModEntry {
             key: format!("py:{}", module.stem),
@@ -133,26 +145,6 @@ fn collect_modules(account: &AccountRuntime) -> Vec<ModEntry> {
 
 fn entry_by_key(account: &AccountRuntime, key: &str) -> Option<ModEntry> {
     collect_modules(account).into_iter().find(|entry| entry.key == key)
-}
-
-fn unloaded_count(account: &AccountRuntime) -> usize {
-    let dir = heroku_mods::unloaded_dir(&account.paths.root);
-    std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| {
-                    entry
-                        .path()
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .map(str::to_lowercase)
-                        .as_deref()
-                        == Some("py")
-                })
-                .count()
-        })
-        .unwrap_or(0)
 }
 
 /// Returns a string from the Heroku language pack (`hk.<section>.<key>`).
@@ -177,15 +169,17 @@ fn fill(template: &str, args: &[&str]) -> String {
     out
 }
 
-const HELP_COLUMNS: usize = 3;
 const HELP_PAGE_SIZE: usize = 28;
 
-fn push_button_rows(html: &mut String, buttons: &[(String, String)]) {
-    for chunk in buttons.chunks(HELP_COLUMNS) {
+fn push_button_rows(html: &mut String, buttons: &[(String, String)], columns: usize) {
+    let columns = columns.max(1);
+    for chunk in buttons.chunks(columns) {
         html.push_str(&rich_button_row(chunk));
         html.push('\n');
     }
 }
+
+
 
 fn is_service(entry: &ModEntry) -> bool {
     entry.heroku.is_none()
@@ -212,6 +206,7 @@ fn module_button(entry: &ModEntry, scope: i64, page: usize) -> (String, String) 
 fn render_home(account: &AccountRuntime, scope: i64, page: usize) -> String {
     let lang = account.lang();
     let theme = account.theme();
+    let columns = account.help_columns();
     let entries = collect_modules(account);
     let hidden_count = entries.iter().filter(|entry| entry.hidden).count();
     let modules_count = entries.len().to_string();
@@ -256,7 +251,7 @@ fn render_home(account: &AccountRuntime, scope: i64, page: usize) -> String {
             esc(&hk(lang, "help", "rich_core")),
             core_total
         ));
-        push_button_rows(&mut html, &core_buttons);
+        push_button_rows(&mut html, &core_buttons, columns);
         html.push_str("</details>\n");
     }
     if !loaded_buttons.is_empty() {
@@ -266,7 +261,7 @@ fn render_home(account: &AccountRuntime, scope: i64, page: usize) -> String {
             esc(&hk(lang, "help", "rich_modules")),
             loaded_total
         ));
-        push_button_rows(&mut html, &loaded_buttons);
+        push_button_rows(&mut html, &loaded_buttons, columns);
         html.push_str("</details>\n");
     }
     if core_buttons.is_empty() && loaded_buttons.is_empty() {
@@ -299,78 +294,94 @@ fn render_home(account: &AccountRuntime, scope: i64, page: usize) -> String {
             html.push('\n');
         }
     }
-    let unloaded = unloaded_count(account);
-    if unloaded > 0 {
-        html.push_str(&format!(
-            "<footer>{}</footer>",
-            tf(lang, "help.ui_unloaded", &[("count", &unloaded.to_string())])
-        ));
-    }
     account.sanitize_html(html)
 }
 
-/// Renders a module card Rich Message article: commands in monospace and action buttons.
+/// Renders a module card Rich Message article: quoted description and commands, meta info
+/// (banner, developer, version, dependencies) and action buttons.
 fn render_module(account: &AccountRuntime, key: &str, scope: i64, page: usize) -> Option<String> {
     let lang = account.lang();
     let entry = entry_by_key(account, key)?;
     let undoc = hk(lang, "help", "undoc");
     let commands_title = hk(lang, "help", "rich_commands");
-    let legend = hk(lang, "help", "legend");
     let core_notice = hk(lang, "help", "core_notice");
+    let heroku = entry.heroku.as_ref();
 
-    let mut html = format!("<h1>{} {}</h1>\n", entry.icon, esc(&entry.name));
-    if entry.description.is_empty() {
-        html.push_str(&format!("<p><i>{undoc}</i></p>\n"));
-    } else {
-        html.push_str(&format!("<p><i>ℹ️ {}</i></p>\n", esc(&entry.description)));
+    let mut html = String::new();
+    if let Some(banner) = heroku.and_then(|module| module.banner.as_ref()) {
+        html.push_str(&format!(
+            "<p><a href=\"{}\">{}</a></p>\n",
+            sheo_core::util::escape_attr(banner),
+            esc(&t(lang, "help.ui_banner"))
+        ));
     }
-    let type_label = if entry.is_heroku() {
-        t(lang, "help.ui_type_heroku")
+    let version = heroku
+        .and_then(|module| module.version.as_ref())
+        .map(|version| format!(" <code>(v{})</code>", esc(version)))
+        .unwrap_or_default();
+    html.push_str(&format!("<h1>{} {}{version}</h1>\n", entry.icon, esc(&entry.name)));
+
+    let description = if entry.description.trim().is_empty() {
+        undoc.clone()
     } else {
-        t(lang, "help.ui_type_native")
+        esc(entry.description.trim()).replace('\n', "<br>")
     };
+    html.push_str(&format!("<blockquote>{description}</blockquote>\n"));
+
     let status = if entry.disabled {
         format!("⛔ {}", t(lang, "common.disabled"))
     } else {
         format!("✅ {}", t(lang, "common.enabled"))
     };
-    let mut meta = format!(
-        "{}: {} · {}: {status}",
-        esc(&t(lang, "help.ui_type")),
-        esc(&type_label),
-        esc(&t(lang, "help.ui_status"))
-    );
+    let mut meta = format!("{}: {status}", esc(&t(lang, "help.ui_status")));
     if entry.hidden {
         meta.push_str(&format!(" · 👁 {}", t(lang, "help.ui_hidden_mark")));
     }
     html.push_str(&format!("<p><i>{meta}</i></p>\n"));
+
+    if let Some(developer) = heroku.and_then(|module| module.developer.as_ref()) {
+        let developer_line = hk(lang, "help", "developer");
+        html.push_str(&format!(
+            "<p>{}</p>\n",
+            fill(&developer_line, &[&esc(developer.trim())])
+        ));
+    }
+    if let Some(dependencies) = heroku.map(|module| &module.requires).filter(|deps| !deps.is_empty()) {
+        let list = dependencies
+            .iter()
+            .map(|dependency| format!("<code>{}</code>", esc(dependency)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let template = hk(lang, "loader", "depends_from");
+        html.push_str(&format!("<p>{}</p>\n", fill(template.trim(), &[&list])));
+    }
 
     html.push_str(&format!(
         "<details open><summary><b>{}</b></summary>\n",
         esc(&commands_title)
     ));
     if entry.commands.is_empty() {
-        html.push_str(&format!("<p>{}</p>\n", esc(&t(lang, "help.ui_no_commands"))));
+        html.push_str(&format!("<blockquote>{}</blockquote>\n", esc(&t(lang, "help.ui_no_commands"))));
     } else {
-        html.push_str("<ul>\n");
+        let mut lines = String::new();
         for (command, description) in &entry.commands {
-            if html.chars().count() > 30000 {
-                html.push_str("<li>…</li>\n");
+            if lines.chars().count() > 24000 {
+                lines.push_str("<br>…");
                 break;
+            }
+            if !lines.is_empty() {
+                lines.push_str("<br>");
             }
             let desc = if description.is_empty() {
                 undoc.clone()
             } else {
                 esc(description)
             };
-            html.push_str(&format!("<li><code>{}</code> — {desc}</li>\n", esc(command)));
+            lines.push_str(&format!("<code>{}</code> — {desc}", esc(command)));
         }
-        html.push_str("</ul>\n");
+        html.push_str(&format!("<blockquote expandable>{lines}</blockquote>\n"));
     }
     html.push_str("</details>\n");
-    if !entry.commands.is_empty() {
-        html.push_str(&format!("<p>{legend}</p>\n"));
-    }
     if !entry.is_heroku() {
         html.push_str(&format!("<p>{core_notice}</p>\n"));
     }
@@ -385,10 +396,10 @@ fn render_module(account: &AccountRuntime, key: &str, scope: i64, page: usize) -
     } else {
         t(lang, "help.ui_disable")
     };
-    html.push_str(&rich_button_row(&[
-        (hk(lang, "heroku_config", "back_btn"), format!("h:home:{scope}:{page}")),
-        (t(lang, "help.ui_refresh"), format!("h:m:{scope}:{page}:{key}")),
-    ]));
+    html.push_str(&rich_button_row(&[(
+        hk(lang, "heroku_config", "back_btn"),
+        format!("h:home:{scope}:{page}"),
+    )]));
     html.push('\n');
     if entry.is_heroku() {
         html.push_str(&rich_button_row(&[
@@ -926,7 +937,8 @@ impl HelpModule {
 
         if query.is_empty() {
             // Rich article with rich buttons is posted into this very chat via the inline bot.
-            if ctx.account.bot_api().is_some()
+            if ctx.account.rich_view()
+                && ctx.account.bot_api().is_some()
                 && open_help_panel(&ctx.account, ctx.peer, ctx.chat_id)
                     .await
                     .is_ok()
@@ -935,7 +947,7 @@ impl HelpModule {
             }
         }
 
-        if !query.is_empty() && ctx.account.bot_api().is_some() {
+        if !query.is_empty() && ctx.account.rich_view() && ctx.account.bot_api().is_some() {
             let module_key = if let Some(module) = ctx.registry.module_by_name(&query) {
                 Some(format!("n:{}", module.name()))
             } else {
@@ -944,6 +956,7 @@ impl HelpModule {
                     .find(|module| {
                         module.name.eq_ignore_ascii_case(&query)
                             || module.stem.eq_ignore_ascii_case(&query)
+                            || module.class_name.eq_ignore_ascii_case(&query)
                     })
                     .map(|module| format!("py:{}", module.stem))
             };
@@ -996,22 +1009,46 @@ impl HelpModule {
 
             // Heroku (Python) module card.
             if let Some(module) = heroku_mods::scan(&ctx.account).into_iter().find(|module| {
-                module.name.eq_ignore_ascii_case(&query) || module.stem.eq_ignore_ascii_case(&query)
+                module.name.eq_ignore_ascii_case(&query)
+                    || module.stem.eq_ignore_ascii_case(&query)
+                    || module.class_name.eq_ignore_ascii_case(&query)
             }) {
                 let commands: Vec<(String, String)> = module
                     .commands
                     .iter()
                     .map(|command| {
-                        (format!("{main_prefix}{}", command.name), command.description.clone())
+                        let mut label = format!("{main_prefix}{}", command.name);
+                        if !command.aliases.is_empty() {
+                            let aliases = command
+                                .aliases
+                                .iter()
+                                .map(|alias| format!("{main_prefix}{alias}"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            label.push_str(&format!(" ({aliases})"));
+                        }
+                        (label, command.description.clone())
                     })
                     .collect();
+                let version = module
+                    .version
+                    .as_ref()
+                    .map(|version| format!(" (v{version})"))
+                    .unwrap_or_default();
                 let mut page = Page::new()
-                    .h2(format!("🐍 {} — Heroku-модуль", module.name))
+                    .h2(format!("🐍 {}{version}", module.name))
                     .p(if module.description.is_empty() {
                         t(lang, "help.ui_no_description")
                     } else {
                         module.description.clone()
                     });
+                if let Some(developer) = module.developer.as_ref() {
+                    let line = fill(&hk(lang, "help", "developer"), &[developer.trim()]);
+                    page = page.p(sheo_core::util::html_to_plain(&line));
+                }
+                if let Some(banner) = module.banner.as_ref() {
+                    page = page.p(banner.clone());
+                }
                 if commands.is_empty() {
                     page = page.p(t(lang, "help.no_commands"));
                 } else {

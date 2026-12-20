@@ -404,6 +404,14 @@ impl AccountClient {
         peer.ok_or_else(|| anyhow::anyhow!("self peer reference is missing"))
     }
 
+    /// Invokes a raw TL request with the already authorized client session.
+    pub async fn invoke_tl<R: tl::RemoteCall>(
+        &self,
+        request: &R,
+    ) -> Result<R::Return, grammers_client::InvocationError> {
+        self.client.invoke(request).await
+    }
+
     /// Resolves `@username` (with or without the leading `@`) into a peer reference.
     pub async fn resolve_username(&self, username: &str) -> anyhow::Result<Option<PeerRef>> {
         let username = username.trim_start_matches('@');
@@ -608,20 +616,73 @@ fn rich_to_plain(rich: &tl::enums::RichMessage) -> String {
 }
 
 fn collect_block_text(block: &tl::enums::PageBlock, out: &mut Vec<String>) {
-    let text = match block {
-        tl::enums::PageBlock::Paragraph(b) => text_of(&b.text),
-        tl::enums::PageBlock::Title(b) => text_of(&b.text),
-        tl::enums::PageBlock::Subtitle(b) => text_of(&b.text),
-        tl::enums::PageBlock::Heading1(b) => text_of(&b.text),
-        tl::enums::PageBlock::Heading2(b) => text_of(&b.text),
-        tl::enums::PageBlock::Heading3(b) => text_of(&b.text),
-        tl::enums::PageBlock::Preformatted(b) => text_of(&b.text),
-        tl::enums::PageBlock::Footer(b) => text_of(&b.text),
-        tl::enums::PageBlock::Kicker(b) => text_of(&b.text),
-        _ => String::new(),
+    let push = |out: &mut Vec<String>, text: String| {
+        if !text.is_empty() {
+            out.push(text);
+        }
     };
-    if !text.is_empty() {
-        out.push(text);
+    match block {
+        tl::enums::PageBlock::Paragraph(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Title(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Subtitle(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Header(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Subheader(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Heading1(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Heading2(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Heading3(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Heading4(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Heading5(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Heading6(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Preformatted(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Footer(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Kicker(b) => push(out, text_of(&b.text)),
+        tl::enums::PageBlock::Blockquote(b) => {
+            push(out, text_of(&b.text));
+            push(out, text_of(&b.caption));
+        }
+        tl::enums::PageBlock::Pullquote(b) => {
+            push(out, text_of(&b.text));
+            push(out, text_of(&b.caption));
+        }
+        tl::enums::PageBlock::BlockquoteBlocks(b) => {
+            for child in &b.blocks {
+                collect_block_text(child, out);
+            }
+            push(out, text_of(&b.caption));
+        }
+        tl::enums::PageBlock::Details(b) => {
+            push(out, text_of(&b.title));
+            for child in &b.blocks {
+                collect_block_text(child, out);
+            }
+        }
+        tl::enums::PageBlock::Table(b) => {
+            push(out, text_of(&b.title));
+            for row in &b.rows {
+                let tl::enums::PageTableRow::Row(row) = row;
+                let mut cells = Vec::new();
+                for cell in &row.cells {
+                    let tl::enums::PageTableCell::Cell(cell) = cell;
+                    if let Some(text) = &cell.text {
+                        let value = text_of(text);
+                        if !value.is_empty() {
+                            cells.push(value);
+                        }
+                    }
+                }
+                if !cells.is_empty() {
+                    out.push(cells.join(" | "));
+                }
+            }
+        }
+        tl::enums::PageBlock::List(b) => {
+            for item in &b.items {
+                if let tl::enums::PageListItem::Text(item) = item {
+                    push(out, text_of(&item.text));
+                }
+            }
+        }
+        _ => {}
     }
 }
 

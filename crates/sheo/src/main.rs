@@ -91,12 +91,70 @@ async fn async_main() -> anyhow::Result<()> {
     }
 }
 
+struct BufferLayer;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for BufferLayer {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let meta = event.metadata();
+        let mut visitor = LogVisitor::default();
+        event.record(&mut visitor);
+        sheo_app::log_buffer::push(meta.level().to_owned(), meta.target(), visitor.finish());
+    }
+}
+
+#[derive(Default)]
+struct LogVisitor {
+    message: String,
+    fields: Vec<String>,
+}
+
+impl LogVisitor {
+    fn finish(self) -> String {
+        if self.fields.is_empty() {
+            self.message
+        } else if self.message.is_empty() {
+            self.fields.join(" ")
+        } else {
+            format!("{} {}", self.message, self.fields.join(" "))
+        }
+    }
+}
+
+impl tracing::field::Visit for LogVisitor {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.message = value.to_string();
+        } else {
+            self.fields.push(format!("{}={value}", field.name()));
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = format!("{value:?}");
+        } else {
+            self.fields.push(format!("{}={value:?}", field.name()));
+        }
+    }
+}
+
 fn init_tracing(level: &str) {
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
     let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| level.to_string());
-    let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
-        .with_target(false);
-    let _ = subscriber.try_init();
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_target(false)
+        .with_filter(tracing_subscriber::EnvFilter::new(filter));
+    let _ = tracing_subscriber::registry()
+        .with(fmt_layer)
+        .with(BufferLayer)
+        .try_init();
 }
 
 fn require_credentials(paths: &AppPaths, config: &Config) -> anyhow::Result<(i32, String)> {
@@ -659,6 +717,8 @@ async fn cmd_selftest(
         store,
     ));
 
+    sheo_app::inline_ui::start(Arc::clone(&account)).await;
+
     let peer = account.tg.self_peer().await?;
     let mut stream = account.tg.stream_updates(updates).await?;
     let (tx, mut rx) = mpsc::unbounded_channel::<ObservedMessage>();
@@ -756,9 +816,137 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".help",
-        "Справка",
+        "Модулей",
     )
     .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".logs",
+        "Укажите уровень логов",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".logs info",
+        "будьте осторожны",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".logs error",
+        "Нет логов",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".clearlogs",
+        "Логи очищены",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".set view plain",
+        "Сохранено",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".ping",
+        "Pong",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".logs debug -f",
+        "Логи Heroku",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".set view rich",
+        "Сохранено",
+    )
+    .await;
+    {
+        let module_path = std::env::temp_dir().join("sheo-selftest-module.py");
+        let source = "# meta developer: @sheomod\n# meta banner: https://example.com/banner.png\nfrom .. import loader, utils\n\n@loader.tds\nclass SelftestMod(loader.Module):\n    \"\"\"Selftest module description\"\"\"\n    strings = {\"name\": \"SelftestMod\"}\n\n    @loader.command(ru_doc=\"selftest command\")\n    async def stcmd(self, message):\n        \"\"\"Selftest command doc\"\"\"\n        await utils.answer(message, \"selftest ok\")\n";
+        let _ = std::fs::write(&module_path, source);
+        drain_observed(&mut rx);
+        match account.tg.send_document(peer, &module_path, None, None).await {
+            Ok(file_msg) => {
+                to_delete.push(file_msg.id());
+                match account
+                    .tg
+                    .send_text(peer, ".lm".to_string(), Some(file_msg.id()), false)
+                    .await
+                {
+                    Ok(cmd_msg) => {
+                        to_delete.push(cmd_msg.id());
+                        match wait_match(&mut rx, Duration::from_secs(20), |msg| {
+                            msg.id != cmd_msg.id()
+                                && (msg.text.contains("Selftest module description")
+                                    || msg.text.contains("SelftestMod"))
+                        })
+                        .await
+                        {
+                            Some(hit) => {
+                                to_delete.push(hit.id);
+                                report.add(
+                                    ".lm",
+                                    true,
+                                    0,
+                                    format!(
+                                        "«{}…»{}",
+                                        truncate(&hit.text.replace('\n', " "), 80),
+                                        if hit.rich { " [rich]" } else { "" }
+                                    ),
+                                );
+                            }
+                            None => report.add(".lm", false, 0, "нет ответа после .lm".to_string()),
+                        }
+                    }
+                    Err(err) => report.add(".lm", false, 0, err.to_string()),
+                }
+            }
+            Err(err) => report.add(".lm", false, 0, err.to_string()),
+        }
+        let modules_dir = paths.root.join("heroku_modules");
+        let _ = std::fs::remove_file(modules_dir.join("sheo-selftest-module.py"));
+        let _ = std::fs::remove_file(modules_dir.join("unloaded").join("sheo-selftest-module.py"));
+        let _ = std::fs::remove_file(&module_path);
+    }
     run_command_step(
         &account,
         peer,

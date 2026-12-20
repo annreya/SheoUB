@@ -13,13 +13,34 @@ class CoreUnloadError(Exception):
     pass
 
 
-class Library:
+class SelfSuspend(Exception):
     pass
+
+
+class Library:
+    developer = None
+    config = None
+
+    def __init__(self):
+        self._db = None
+        self._client = None
+        self._lib_pointer = {}
+
+    def get(self, key, default=None):
+        return self._lib_pointer.get(key, default)
+
+    def set(self, key, value):
+        self._lib_pointer[key] = value
 
 
 class _Inline:
     def __getattr__(self, name):
         raise RuntimeError("Inline forms are not supported by the SheoUB Heroku host yet")
+
+
+class CallableStrings(dict):
+    def __call__(self, key, default=None):
+        return self.get(key, default)
 
 
 class ConfigValue:
@@ -35,21 +56,43 @@ class ModuleConfig(dict):
     def __init__(self, *values):
         super().__init__()
         self._values = {}
+        self._config = {}
         for value in values:
             if isinstance(value, ConfigValue):
                 self._values[value.key] = value
+                self._config[value.key] = value
                 super().__setitem__(value.key, value.default)
+
+    def getdef(self, key):
+        value = self._values.get(key)
+        return value.default if value is not None else None
+
+
+class _AllModulesStub:
+    def lookup(self, *args, **kwargs):
+        return None
 
 
 class Module:
     strings = {"name": "Module"}
     config = None
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        strings = cls.__dict__.get("strings")
+        if isinstance(strings, dict) and not isinstance(strings, CallableStrings):
+            cls.strings = CallableStrings(strings)
+
     def __init__(self):
         self._db = None
         self._client = None
         self.inline = _Inline()
         self.name = None
+        self.allmodules = _AllModulesStub()
+
+    @property
+    def tg_id(self):
+        return getattr(self._client, "tg_id", 0)
 
     def get(self, key, default=None):
         if self._db is None:
@@ -77,10 +120,16 @@ class Module:
     def invoke(self, *args, **kwargs):
         return None
 
+    def create_task(self, *args, **kwargs):
+        return None
+
     async def on_load(self):
         return None
 
     async def on_unload(self):
+        return None
+
+    async def client_ready(self):
         return None
 
 
@@ -97,6 +146,7 @@ def command(*args, **kwargs):
             aliases.append(str(alias))
         doc = kwargs.get("ru_doc") or kwargs.get("en_doc") or kwargs.get("doc") or ""
         func.__sheo_command__ = {"name": func.__name__, "aliases": aliases, "doc": doc}
+        func.aliases = aliases
         return func
 
     if args and callable(args[0]) and not kwargs:
@@ -110,6 +160,7 @@ def command(*args, **kwargs):
                 "aliases": [],
                 "doc": kwargs.get("ru_doc") or kwargs.get("en_doc") or kwargs.get("doc") or "",
             }
+            func.aliases = []
             return func
 
         return named

@@ -200,6 +200,36 @@ impl AccountRuntime {
         self.user.premium
     }
 
+    /// Whether menus are rendered as Rich HTML articles (`settings.view` = rich|plain).
+    pub fn rich_view(&self) -> bool {
+        let mode = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<String>("settings.view"))
+            .unwrap_or_else(|| "rich".to_string());
+        !matches!(
+            mode.trim().to_lowercase().as_str(),
+            "plain" | "text" | "off" | "обычный"
+        )
+    }
+
+    /// Number of columns for help module buttons (`help.columns`, default 2).
+    pub fn help_columns(&self) -> usize {
+        let columns = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<serde_json::Value>("help.columns"))
+            .and_then(|value| match value {
+                serde_json::Value::Number(number) => number.as_u64().map(|n| n as usize),
+                serde_json::Value::String(text) => text.trim().parse::<usize>().ok(),
+                _ => None,
+            })
+            .unwrap_or(2);
+        columns.clamp(1, 4)
+    }
+
     /// Removes emoji from plain text when the account has no Premium.
     pub fn sanitize_text(&self, text: String) -> String {
         if self.user.premium {
@@ -536,10 +566,12 @@ impl AccountRuntime {
         Duration::from_millis(millis.min(60_000))
     }
 
-    /// Low-level rich page sender with plain-text fallback.
+    /// Sends a page as a Rich HTML article through the inline bot (when `view` allows it)
+    /// or as plain text.
     pub async fn send_page(
         &self,
         peer: PeerRef,
+        chat_id: i64,
         page: &Page,
         reply_to: Option<i32>,
     ) -> anyhow::Result<()> {
@@ -549,26 +581,22 @@ impl AccountRuntime {
         }
         let html = self.sanitize_html(page.render_html());
         let fallback = self.sanitize_text(truncate(&page.render_text(), 4000));
-        match self
-            .tg
-            .send_rich(peer, html, fallback.clone(), reply_to, false)
-            .await
-        {
-            Ok(_) => {
-                debug!("rich message sent to {:?}", peer.id);
-                Ok(())
-            }
-            Err(err) => {
-                warn!("rich send failed ({err}); falling back to plain text");
-                let sent = self.tg.send_text(peer, fallback, reply_to, false).await?;
-                debug!("fallback text sent as message {}", sent.id());
-                Ok(())
+        if self.rich_view() && self.bot_api().is_some() {
+            let (title, description) = page_title_description(page, &fallback);
+            if crate::inline_panel::send_article(self, peer, chat_id, &title, &description, html.clone())
+                .await
+                .is_ok()
+            {
+                return Ok(());
             }
         }
+        let sent = self.tg.send_text(peer, fallback, reply_to, false).await?;
+        debug!("text message sent as message {}", sent.id());
+        Ok(())
     }
 
     pub async fn reply_page(&self, ctx: &CommandContext, page: Page) -> anyhow::Result<()> {
-        self.send_page(ctx.peer, &page, Some(ctx.message_id)).await
+        self.send_page(ctx.peer, ctx.chat_id, &page, Some(ctx.message_id)).await
     }
 
     pub async fn reply_text(&self, ctx: &CommandContext, text: String) -> anyhow::Result<()> {
@@ -581,7 +609,8 @@ impl AccountRuntime {
         Ok(())
     }
 
-    /// Sends trusted HTML as a rich message with a plain fallback.
+    /// Sends trusted HTML as a rich article through the inline bot (when `view` allows it)
+    /// or as plain text.
     pub async fn reply_rich_html(
         &self,
         ctx: &CommandContext,
@@ -590,33 +619,57 @@ impl AccountRuntime {
     ) -> anyhow::Result<()> {
         let html = self.sanitize_html(html);
         let fallback = self.sanitize_text(fallback);
-        match self
-            .tg
-            .send_rich(ctx.peer, html, fallback.clone(), Some(ctx.message_id), false)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(err) => {
-                warn!("rich send failed ({err}); falling back to plain text");
-                self.tg
-                    .send_text(ctx.peer, fallback, Some(ctx.message_id), false)
-                    .await?;
-                Ok(())
+        if self.rich_view() && self.bot_api().is_some() {
+            let (title, description) = html_title_description(&html, &fallback);
+            if crate::inline_panel::send_article(self, ctx.peer, ctx.chat_id, &title, &description, html.clone())
+                .await
+                .is_ok()
+            {
+                return Ok(());
             }
         }
+        self.tg
+            .send_text(ctx.peer, fallback, Some(ctx.message_id), false)
+            .await?;
+        Ok(())
     }
 
     /// Edits an existing message into a new page.
     pub async fn edit_page(&self, peer: PeerRef, message_id: i32, page: &Page) -> anyhow::Result<()> {
-        let html = self.sanitize_html(page.render_html());
         let fallback = self.sanitize_text(truncate(&page.render_text(), 4000));
-        match self.tg.edit_rich(peer, message_id, html, Some(fallback.clone())).await {
-            Ok(_) => Ok(()),
-            Err(err) => {
-                warn!("rich edit failed ({err}); falling back to plain text");
-                self.tg.edit_text(peer, message_id, fallback).await?;
-                Ok(())
+        self.tg.edit_text(peer, message_id, fallback).await?;
+        Ok(())
+    }
+}
+
+fn page_title_description(page: &Page, fallback: &str) -> (String, String) {
+    let mut title = String::new();
+    let mut description = String::new();
+    for block in &page.blocks {
+        if let sheo_ui::Block::Heading { text, .. } = block {
+            if title.is_empty() {
+                title = text.clone();
+            }
+        }
+        if let sheo_ui::Block::Paragraph(text) = block {
+            if description.is_empty() {
+                description = text.clone();
             }
         }
     }
+    if title.is_empty() {
+        title = "SheoUB".to_string();
+    }
+    if description.is_empty() {
+        description = fallback.lines().next().unwrap_or("SheoUB").to_string();
+    }
+    (truncate(&title, 80), truncate(&description, 120))
+}
+
+fn html_title_description(html: &str, fallback: &str) -> (String, String) {
+    let plain = sheo_core::util::html_to_plain(html);
+    let mut lines = plain.lines().filter(|line| !line.trim().is_empty());
+    let title = lines.next().unwrap_or("SheoUB");
+    let description = lines.next().unwrap_or(fallback);
+    (truncate(title, 80), truncate(description, 120))
 }

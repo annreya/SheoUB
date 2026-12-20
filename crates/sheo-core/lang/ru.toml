@@ -1,4 +1,4 @@
-# SheoUB — русский язык (по умолчанию)
+﻿# SheoUB — русский язык (по умолчанию)
 
 [common]
 enabled = "включено"
@@ -57,6 +57,7 @@ ui_hidden_mark = "скрыт в справке"
 ui_commands = "Команды"
 ui_no_commands = "У модуля нет команд."
 ui_no_description = "Описание не указано."
+ui_banner = "Баннер модуля"
 ui_file_caption = "📄 Файл Heroku-модуля <b>{name}</b>"
 panel_sent = "Интерактивное меню справки отправлено в чат с ботом {bot}."
 panel_sent_plain = "Интерактивное меню справки отправлено в чат с инлайн-ботом."
@@ -128,6 +129,11 @@ icon_module = "Иконка: модуль"
 icon_star = "Иконка: звезда"
 icon_clock = "Иконка: время"
 icon_user = "Иконка: пользователь"
+view = "Вид меню"
+view_rich = "расширенный (Rich)"
+view_plain = "обычный текст"
+view_invalid = "view: укажи rich или plain."
+columns = "Колонки справки"
 plugins = "WASM-плагины"
 usage_title = "Настройки"
 usage = "Использование: {prefix}set <ключ> <значение>. Например: {prefix}set prefix !"
@@ -192,7 +198,7 @@ install_source = "Из исходников: cargo build --release -p sheo"
 install_env = "API-данные: SHEO_API_ID и SHEO_API_HASH (или api_id/api_hash в config.toml)"
 install_login = "Вход в аккаунт: sheo login --phone +..."
 installation_footer = "Подробности: {prefix}config"
-help_columns_invalid = "help.columns: укажи число столбцов кнопок справки от 1 до 3."
+help_columns_invalid = "help.columns: укажи число столбцов кнопок справки от 1 до 4."
 
 [lang]
 title = "Язык интерфейса"
@@ -633,3 +639,17 @@ desc = "отправить файл модуля"
 
 [cmd.clearmodules]
 desc = "выгрузить все Heroku-модули"
+
+[module.test]
+desc = "логи и служебные команды"
+
+[cmd.logs]
+desc = "отправить файл логов (уровень, модули, -f)"
+
+[cmd.clearlogs]
+desc = "очистить логи"
+
+
+[cmd.suspend]
+desc = "заморозить бота на указанное число секунд"
+

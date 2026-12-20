@@ -1,4 +1,4 @@
-# SheoUB — English language pack (fallback: Russian)
+﻿# SheoUB — English language pack (fallback: Russian)
 
 [common]
 enabled = "enabled"
@@ -57,6 +57,7 @@ ui_hidden_mark = "hidden from help"
 ui_commands = "Commands"
 ui_no_commands = "This module has no commands."
 ui_no_description = "No description."
+ui_banner = "Module banner"
 ui_file_caption = "📄 Heroku module file <b>{name}</b>"
 panel_sent = "The interactive help menu was sent to the chat with {bot}."
 panel_sent_plain = "The interactive help menu was sent to the chat with the inline bot."
@@ -128,6 +129,11 @@ icon_module = "Icon: module"
 icon_star = "Icon: star"
 icon_clock = "Icon: clock"
 icon_user = "Icon: user"
+view = "Menu view"
+view_rich = "rich (Rich HTML)"
+view_plain = "plain text"
+view_invalid = "view: specify rich or plain."
+columns = "Help columns"
 plugins = "WASM plugins"
 usage_title = "Settings"
 usage = "Usage: {prefix}set <key> <value>. For example: {prefix}set prefix !"
@@ -192,7 +198,7 @@ install_source = "From source: cargo build --release -p sheo"
 install_env = "API credentials: SHEO_API_ID and SHEO_API_HASH (or api_id/api_hash in config.toml)"
 install_login = "Account login: sheo login --phone +..."
 installation_footer = "Details: {prefix}config"
-help_columns_invalid = "help.columns: specify the number of help button columns from 1 to 3."
+help_columns_invalid = "help.columns: specify the number of help button columns from 1 to 4."
 
 [lang]
 title = "Interface language"
@@ -633,3 +639,17 @@ desc = "send the module file"
 
 [cmd.clearmodules]
 desc = "unload all Heroku modules"
+
+[module.test]
+desc = "logs and service commands"
+
+[cmd.logs]
+desc = "send the log file (level, modules, -f)"
+
+[cmd.clearlogs]
+desc = "clear logs"
+
+
+[cmd.suspend]
+desc = "freeze the bot for the given number of seconds"
+

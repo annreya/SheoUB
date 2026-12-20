@@ -14,6 +14,7 @@ pub mod quickstart;
 pub mod ratelimit;
 pub mod security;
 pub mod settings;
+pub mod test_mod;
 pub mod translate;
 pub mod updater;
 
@@ -41,5 +42,6 @@ pub fn register_all(registry: &mut Registry) -> anyhow::Result<()> {
     registry.register(Arc::new(quickstart::QuickstartModule))?;
     registry.register(Arc::new(updater::UpdaterModule))?;
     registry.register(Arc::new(inline::InlineModule))?;
+    registry.register(Arc::new(test_mod::TestModule))?;
     Ok(())
 }

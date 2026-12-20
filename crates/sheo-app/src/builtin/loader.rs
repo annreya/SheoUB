@@ -251,12 +251,59 @@ impl LoaderModule {
             return reply_html(ctx, &html).await;
         };
         sheo_core::util::atomic_write(&target, source.as_bytes())?;
-        let html = format!(
-            "{} <b>Модуль</b> <code>{}</code> <b>загружен.</b>",
-            ctx.account.theme().icons.ok,
-            escape_html(&meta.class_name)
-        );
-        reply_html(ctx, &html).await
+
+        let mut installed: Vec<String> = Vec::new();
+        if !meta.requires.is_empty() {
+            if let Err(err) = heroku_mods::install_requirements(&meta.requires).await {
+                tracing::warn!("loadmod: requirements for {} failed: {err}", meta.stem);
+                let packages = meta.requires.iter().map(|item| escape_html(item)).collect::<Vec<_>>().join(", ");
+                let html = fill_placeholders(&hk_loader(lang, "requirements_failed"), &[&packages]);
+                return reply_html(ctx, &html).await;
+            }
+            installed.extend(meta.requires.iter().cloned());
+        }
+        let mut last_error = String::new();
+        for _ in 0..6 {
+            match heroku_mods::check_import(&ctx.account, &meta).await {
+                heroku_mods::ImportCheck::Ok => {
+                    last_error.clear();
+                    break;
+                }
+                heroku_mods::ImportCheck::Missing(name) => {
+                    let Some(package) = heroku_mods::pip_package_for_import(&name) else {
+                        last_error = format!("missing import: {name}");
+                        break;
+                    };
+                    tracing::info!("loadmod: installing missing library {package} for {}", meta.stem);
+                    if let Err(err) = heroku_mods::install_requirements(&[package.clone()]).await {
+                        tracing::warn!("loadmod: dependency {package} failed: {err}");
+                        let html = fill_placeholders(&hk_loader(lang, "requirements_failed"), &[&escape_html(&package)]);
+                        return reply_html(ctx, &html).await;
+                    }
+                    if !installed.iter().any(|item| item.eq_ignore_ascii_case(&package)) {
+                        installed.push(package);
+                    }
+                }
+                heroku_mods::ImportCheck::Failed(err) => {
+                    last_error = err;
+                    break;
+                }
+            }
+        }
+        if !last_error.is_empty() {
+            tracing::warn!("loadmod: import check failed for {}: {last_error}", meta.stem);
+            let html = apply_template(&hk_loader(lang, "load_failed"), &[("prefix", &prefix)]);
+            return reply_html(ctx, &html).await;
+        }
+
+        let html = render_loaded_html(lang, &prefix, &meta, &installed);
+        let title = format!("Модуль {} загружен", meta.name);
+        let description = if meta.description.is_empty() {
+            format!("{} · {}", meta.class_name, file_name)
+        } else {
+            meta.description.clone()
+        };
+        send_module_panel(ctx, &title, &description, html).await
     }
 
     async fn unload_mod(&self, ctx: &CommandContext) -> anyhow::Result<()> {
@@ -420,6 +467,154 @@ impl LoaderModule {
 
 fn hk_loader(lang: Lang, key: &str) -> String {
     t(lang, &format!("hk.loader.{key}"))
+}
+
+fn hk_section(lang: Lang, section: &str, key: &str) -> String {
+    t(lang, &format!("hk.{section}.{key}"))
+}
+
+fn render_loaded_html(lang: Lang, prefix: &str, meta: &HModule, installed: &[String]) -> String {
+    let undoc = hk_section(lang, "loader", "undoc");
+    let mut commands = meta.commands.clone();
+    commands.sort_by_key(|command| command.name.to_lowercase());
+    let mut lines: Vec<String> = Vec::new();
+    for command in &commands {
+        let mut cmd_html = format!("<code>{}{}</code>", escape_html(prefix), escape_html(&command.name));
+        if !command.aliases.is_empty() {
+            let aliases = command
+                .aliases
+                .iter()
+                .map(|alias| format!("<code>{}{}</code>", escape_html(prefix), escape_html(alias)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            cmd_html.push_str(&format!(" ({aliases})"));
+        }
+        let description = if command.description.trim().is_empty() {
+            undoc.clone()
+        } else {
+            escape_html(command.description.trim())
+        };
+        lines.push(format!("▫️ {cmd_html} — {description}"));
+    }
+    let commands_block = if lines.is_empty() {
+        String::new()
+    } else {
+        format!("\n<blockquote expandable>{}</blockquote>", lines.join("<br>"))
+    };
+    let description_block = if meta.description.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n<blockquote><i>ℹ️ {}</i></blockquote>",
+            escape_html(meta.description.trim())
+        )
+    };
+    let version = meta
+        .version
+        .as_ref()
+        .map(|version| format!(" <b><i>(v{})</i></b>", escape_html(version)))
+        .unwrap_or_default();
+    let faces = [
+        "ヽ(๑◠ܫ◠๑)ﾉ",
+        "(◕ᴥ◕ʋ)",
+        "ᕙ(`▽´)ᕗ",
+        "(✿◠‿◠)",
+        "٩(^ᴗ^)۶",
+        "ʕ•ᴥ•ʔ",
+    ];
+    let face = faces[rand::random_range(0..faces.len())];
+    let developer = meta
+        .developer
+        .as_ref()
+        .map(|developer| {
+            format!(
+                "\n\n{}",
+                fill_placeholders(
+                    &hk_section(lang, "loader", "developer"),
+                    &[&escape_html(developer.trim())]
+                )
+            )
+        })
+        .unwrap_or_default();
+    let dependencies: Vec<String> = if installed.is_empty() {
+        meta.requires.clone()
+    } else {
+        installed.to_vec()
+    };
+    let depends = if dependencies.is_empty() {
+        String::new()
+    } else {
+        let list = dependencies
+            .iter()
+            .map(|dependency| format!("▫️ <code>{}</code>", escape_html(dependency)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "\n\n{}",
+            fill_placeholders(&hk_section(lang, "loader", "depends_from"), &[&list])
+        )
+    };
+    let template = fill_placeholders(
+        &hk_section(lang, "loader", "loaded"),
+        &[
+            &escape_html(&meta.name),
+            &version,
+            face,
+            &description_block,
+            &commands_block,
+            "",
+            &developer,
+            &depends,
+            "",
+            "",
+            "",
+        ],
+    );
+    let mut html = String::new();
+    if let Some(banner) = meta.banner.as_ref() {
+        html.push_str(&format!(
+            "<p><a href=\"{}\">{}</a></p>\n",
+            sheo_core::util::escape_attr(banner),
+            escape_html(&t(lang, "help.ui_banner"))
+        ));
+    }
+    html.push_str(&template);
+    html.push_str(&format!(
+        "\n<p><code>{}</code> · <code>{}.py</code></p>",
+        escape_html(&meta.class_name),
+        escape_html(&meta.stem)
+    ));
+    html
+}
+
+async fn send_module_panel(
+    ctx: &CommandContext,
+    title: &str,
+    description: &str,
+    html: String,
+) -> anyhow::Result<()> {
+    let account = &ctx.account;
+    if account.rich_view() && account.bot_api().is_some() {
+        if crate::inline_panel::send_article(
+            account,
+            ctx.peer,
+            ctx.chat_id,
+            title,
+            description,
+            html.clone(),
+        )
+        .await
+        .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    let fallback = account.sanitize_text(html_to_plain(&html));
+    account
+        .tg
+        .send_text(ctx.peer, fallback, Some(ctx.message_id), false)
+        .await?;
+    Ok(())
 }
 
 async fn reply_html(ctx: &CommandContext, html: &str) -> anyhow::Result<()> {

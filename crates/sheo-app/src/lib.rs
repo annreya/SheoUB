@@ -4,6 +4,7 @@ pub mod builtin;
 pub mod heroku_mods;
 pub mod inline_panel;
 pub mod inline_ui;
+pub mod log_buffer;
 pub mod registry;
 pub mod runtime;
 pub mod security_state;

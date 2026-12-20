@@ -1,19 +1,22 @@
-//! Heroku (Python) module compatibility.
+﻿//! Heroku (Python) module compatibility.
 //!
 //! `.py` modules written for the reference Python userbot are discovered in
 //! `<data>/heroku_modules/`. Their metadata (module name, description, commands, aliases)
 //! is parsed so they appear in the interactive `.help` panel with management actions
-//! (send file, unload, hide, enable/disable). Simple commands are executed through an
-//! embedded Python compatibility shim (`heroku_runtime/`) that records the outgoing
-//! actions; the Rust side applies them with the account client.
+//! (send file, unload, hide, enable/disable). Commands run through an embedded Python
+//! compatibility shim (`heroku_runtime/`) that talks back to the Rust side and reuses the
+//! already authorized account session — no new Telegram session is ever created.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use grammers_tl_types as tl;
 use serde_json::{Value, json};
-use tracing::{debug, warn};
+use sheo_core::util::{html_to_plain, truncate};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tracing::{debug, info, warn};
 
 use crate::runtime::AccountRuntime;
 use sheo_tl::PeerRef;
@@ -25,6 +28,19 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ("heroku/types.py", include_str!("heroku_runtime/heroku/types.py")),
     ("heroku/main.py", include_str!("heroku_runtime/heroku/main.py")),
     ("heroku/modules/__init__.py", include_str!("heroku_runtime/heroku/modules/__init__.py")),
+    ("herokutl/__init__.py", include_str!("heroku_runtime/herokutl/__init__.py")),
+    ("herokutl/errors.py", include_str!("heroku_runtime/herokutl/errors.py")),
+    ("herokutl/types.py", include_str!("heroku_runtime/herokutl/types.py")),
+    ("herokutl/functions/__init__.py", include_str!("heroku_runtime/herokutl/functions/__init__.py")),
+    ("herokutl/functions/channels.py", include_str!("heroku_runtime/herokutl/functions/channels.py")),
+    ("herokutl/functions/account.py", include_str!("heroku_runtime/herokutl/functions/account.py")),
+    ("herokutl/functions/contacts.py", include_str!("heroku_runtime/herokutl/functions/contacts.py")),
+    ("herokutl/tl/__init__.py", include_str!("heroku_runtime/herokutl/tl/__init__.py")),
+    ("herokutl/tl/types.py", include_str!("heroku_runtime/herokutl/tl/types.py")),
+    ("herokutl/tl/functions/__init__.py", include_str!("heroku_runtime/herokutl/tl/functions/__init__.py")),
+    ("herokutl/tl/functions/channels.py", include_str!("heroku_runtime/herokutl/tl/functions/channels.py")),
+    ("herokutl/tl/functions/account.py", include_str!("heroku_runtime/herokutl/tl/functions/account.py")),
+    ("herokutl/tl/functions/contacts.py", include_str!("heroku_runtime/herokutl/tl/functions/contacts.py")),
     ("sheo_host.py", include_str!("heroku_runtime/sheo_host.py")),
 ];
 
@@ -45,6 +61,10 @@ pub struct HModule {
     pub description: String,
     pub commands: Vec<HCommand>,
     pub disabled: bool,
+    pub version: Option<String>,
+    pub developer: Option<String>,
+    pub banner: Option<String>,
+    pub requires: Vec<String>,
 }
 
 impl HModule {
@@ -295,7 +315,98 @@ pub fn parse_module(source: &str, path: &Path) -> Option<HModule> {
         description: description.split_whitespace().collect::<Vec<_>>().join(" "),
         commands,
         disabled: false,
+        version: parse_version(source),
+        developer: meta_value(source, "meta developer:"),
+        banner: meta_value(source, "meta banner:").filter(|url| {
+            let lower = url.to_ascii_lowercase();
+            lower.starts_with("http://") || lower.starts_with("https://")
+        }),
+        requires: parse_list_meta(source, "requires:"),
     })
+}
+
+fn meta_value(source: &str, key: &str) -> Option<String> {
+    for line in source.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('#') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let lower = rest.to_ascii_lowercase();
+        if lower.starts_with(key) {
+            let value = rest[key.len()..].trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_list_meta(source: &str, key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('#') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let lower = rest.to_ascii_lowercase();
+        if !lower.starts_with(key) {
+            continue;
+        }
+        for token in rest[key.len()..].split_whitespace() {
+            let token = token.trim();
+            if token.is_empty() || token.starts_with(['-', '_', '.']) {
+                continue;
+            }
+            if !out.iter().any(|item| item.eq_ignore_ascii_case(token)) {
+                out.push(token.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn parse_version(source: &str) -> Option<String> {
+    for line in source.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("__version__") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let value = rest.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if value.starts_with('(') || value.starts_with('[') {
+            let close = value.find([')', ']']).unwrap_or(value.len());
+            let inner = &value[1..close];
+            let parts: Vec<String> = inner
+                .split(',')
+                .map(|part| part.trim().trim_matches(['"', '\'']).to_string())
+                .filter(|part| !part.is_empty())
+                .collect();
+            if !parts.is_empty() {
+                return Some(parts.join("."));
+            }
+        }
+        if let Some(quoted) = parse_quoted(value) {
+            if !quoted.trim().is_empty() {
+                return Some(quoted.trim().to_string());
+            }
+        }
+        let token: String = value
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .collect();
+        if !token.is_empty() {
+            return Some(token);
+        }
+    }
+    None
 }
 
 fn parse_strings_name(source: &str) -> Option<String> {
@@ -395,16 +506,16 @@ fn kwarg_list(decorator: &str, key: &str) -> Vec<String> {
 }
 
 /// Parameters of a single command invocation forwarded to the Python host.
-pub struct HerokuEvent<'a> {
+pub struct HerokuEvent {
     pub peer: PeerRef,
-    pub invoked: &'a str,
-    pub args_raw: &'a str,
+    pub invoked: String,
+    pub args_raw: String,
     pub chat_id: i64,
     pub message_id: i32,
     pub sender_id: i64,
     pub is_private: bool,
     pub reply_to: Option<i32>,
-    pub prefix: &'a str,
+    pub prefix: String,
 }
 
 fn find_python() -> Option<PathBuf> {
@@ -459,30 +570,532 @@ fn ensure_runtime(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(base.join("sheo_host.py"))
 }
 
-fn html_to_plain(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+fn html_to_plain_local(html: &str) -> String {
+    html_to_plain(html)
+}
+
+/// Installs Python packages through `pip` using the interpreter that runs the host.
+pub async fn install_requirements(requirements: &[String]) -> anyhow::Result<()> {
+    let Some(python) = find_python() else {
+        anyhow::bail!("python is not installed");
+    };
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.arg("-m")
+        .arg("pip")
+        .arg("install")
+        .arg("--upgrade")
+        .arg("-q")
+        .arg("--disable-pip-version-check")
+        .arg("--no-warn-script-location");
+    for requirement in requirements {
+        cmd.arg(requirement);
+    }
+    let output = tokio::time::timeout(Duration::from_secs(240), cmd.output())
+        .await
+        .map_err(|_| anyhow::anyhow!("pip install timed out"))??;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if stderr.trim().is_empty() { stdout } else { stderr };
+        anyhow::bail!("pip install failed: {}", truncate(detail.trim(), 300));
+    }
+    Ok(())
+}
+
+/// Maps a missing Python import name to the package that should be installed via pip.
+pub fn pip_package_for_import(name: &str) -> Option<String> {
+    let original = name.trim();
+    if original.is_empty() {
+        return None;
+    }
+    let lower = original.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "heroku" | "herokutl" | "telethon" | "sheo_host" | "sheo" | "builtins" | "__future__"
+    ) || original.starts_with('.')
+    {
+        return None;
+    }
+    let mapped = match lower.as_str() {
+        "sklearn" => "scikit-learn",
+        "pil" => "Pillow",
+        "cv2" => "opencv-python",
+        "yaml" => "PyYAML",
+        "bs4" => "beautifulsoup4",
+        "dotenv" => "python-dotenv",
+        "crypto" => "pycryptodome",
+        "dateutil" => "python-dateutil",
+        "telebot" => "pyTelegramBotAPI",
+        "psycopg2" => "psycopg2-binary",
+        "jwt" => "PyJWT",
+        "serial" => "pyserial",
+        "magic" => "python-magic",
+        "docx" => "python-docx",
+        "pptx" => "python-pptx",
+        _ => original,
+    };
+    Some(mapped.to_string())
+}
+
+pub enum ImportCheck {
+    Ok,
+    Missing(String),
+    Failed(String),
+}
+
+/// Imports the module once through the host to catch missing Python libraries.
+pub async fn check_import(account: &AccountRuntime, module: &HModule) -> ImportCheck {
+    let Some(python) = find_python() else {
+        return ImportCheck::Failed("Python не найден".to_string());
+    };
+    let host = match ensure_runtime(&account.paths.root) {
+        Ok(host) => host,
+        Err(err) => return ImportCheck::Failed(err.to_string()),
+    };
+    let payload = json!({
+        "mode": "import_check",
+        "module_file": module.file.display().to_string(),
+        "class_name": module.class_name,
+    });
+    let mut child = match tokio::process::Command::new(python)
+        .arg(&host)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => return ImportCheck::Failed(err.to_string()),
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(format!("{payload}\n").as_bytes()).await;
+        let _ = stdin.flush().await;
+    }
+    let output = match tokio::time::timeout(Duration::from_secs(40), child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(err)) => return ImportCheck::Failed(err.to_string()),
+        Err(_) => return ImportCheck::Failed("проверка импорта не ответила вовремя".to_string()),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut parsed: Option<Value> = None;
+    for line in stdout.lines().rev() {
+        if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
+            if value.is_object() {
+                parsed = Some(value);
+                break;
+            }
         }
     }
-    out.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&")
-        .replace("&nbsp;", " ")
+    let Some(value) = parsed else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = truncate(stderr.trim(), 300);
+        return ImportCheck::Failed(if detail.is_empty() {
+            "Python-хост не вернул результат импорта".to_string()
+        } else {
+            detail.to_string()
+        });
+    };
+    if let Some(missing) = value.get("missing").and_then(Value::as_str) {
+        if !missing.is_empty() {
+            return ImportCheck::Missing(missing.to_string());
+        }
+    }
+    if let Some(err) = value.get("error").and_then(Value::as_str) {
+        if !err.is_empty() {
+            return ImportCheck::Failed(err.to_string());
+        }
+    }
+    ImportCheck::Ok
+}
+
+struct CallError {
+    kind: String,
+    message: String,
+    value: Option<i64>,
+}
+
+impl CallError {
+    fn new(kind: &str, message: impl Into<String>) -> Self {
+        Self {
+            kind: kind.to_string(),
+            message: message.into(),
+            value: None,
+        }
+    }
+
+    fn rpc(message: impl Into<String>) -> Self {
+        Self::new("RpcError", message)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "type": self.kind,
+            "message": self.message,
+            "value": self.value,
+        })
+    }
+}
+
+fn map_invocation_error(err: grammers_client::InvocationError) -> CallError {
+    use grammers_client::InvocationError;
+    match err {
+        InvocationError::Rpc(rpc) => {
+            let name = rpc.name.as_str();
+            let message = match rpc.value {
+                Some(value) => format!("{} ({value})", rpc.name),
+                None => rpc.name.clone(),
+            };
+            let (kind, value) = match name {
+                "FLOOD_WAIT" | "FLOOD_PREMIUM_WAIT" | "SLOWMODE_WAIT" => {
+                    ("FloodWaitError", rpc.value.map(i64::from))
+                }
+                "USERNAME_NOT_OCCUPIED" => ("UsernameNotOccupiedError", None),
+                "USERNAME_INVALID" => ("UsernameInvalidError", None),
+                "USERNAME_PURCHASE_AVAILABLE" => ("UsernamePurchaseAvailableError", None),
+                "CHANNELS_ADMIN_PUBLIC_TOO_MUCH" => ("ChannelsAdminPublicTooMuchError", None),
+                "CHAT_TITLE_EMPTY" => ("ChatTitleEmptyError", None),
+                "CHANNEL_INVALID" => ("ChannelInvalidError", None),
+                "CHANNEL_PRIVATE" => ("ChannelPrivateError", None),
+                "CHAT_FORBIDDEN" => ("ChatForbiddenError", None),
+                "CHAT_WRITE_FORBIDDEN" => ("ChatWriteForbiddenError", None),
+                "USER_BANNED_IN_CHANNEL" => ("UserBannedInChannelError", None),
+                "PEER_FLOOD" => ("PeerFloodError", None),
+                _ => ("RpcError", None),
+            };
+            CallError {
+                kind: kind.to_string(),
+                message,
+                value,
+            }
+        }
+        other => CallError::new("RpcError", other.to_string()),
+    }
+}
+
+fn chat_to_json(chat: &tl::enums::Chat) -> Value {
+    match chat {
+        tl::enums::Chat::Channel(channel) => json!({
+            "_": "channel",
+            "id": channel.id,
+            "access_hash": channel.access_hash.unwrap_or(0),
+            "title": channel.title,
+            "username": channel.username,
+            "megagroup": channel.megagroup,
+            "broadcast": channel.broadcast,
+        }),
+        tl::enums::Chat::Chat(chat) => json!({
+            "_": "chat",
+            "id": chat.id,
+            "title": chat.title,
+        }),
+        tl::enums::Chat::ChannelForbidden(channel) => json!({
+            "_": "channel",
+            "id": channel.id,
+            "access_hash": channel.access_hash,
+            "title": channel.title,
+        }),
+        tl::enums::Chat::Forbidden(chat) => json!({
+            "_": "chat",
+            "id": chat.id,
+            "title": chat.title,
+        }),
+        tl::enums::Chat::Empty(chat) => json!({"id": chat.id}),
+        _ => json!({}),
+    }
+}
+
+fn updates_to_json(updates: tl::enums::Updates) -> Value {
+    match updates {
+        tl::enums::Updates::Updates(inner) => json!({
+            "_": "Updates",
+            "chats": inner.chats.iter().map(chat_to_json).collect::<Vec<_>>(),
+        }),
+        tl::enums::Updates::Combined(inner) => json!({
+            "_": "Updates",
+            "chats": inner.chats.iter().map(chat_to_json).collect::<Vec<_>>(),
+        }),
+        _ => json!({}),
+    }
+}
+
+fn input_channel_from(value: &Value) -> Result<tl::enums::InputChannel, CallError> {
+    let obj = value.get("channel").unwrap_or(value);
+    let channel_id = obj
+        .get("channel_id")
+        .and_then(Value::as_i64)
+        .or_else(|| obj.get("id").and_then(Value::as_i64))
+        .ok_or_else(|| CallError::new("ValueError", "channel_id is required"))?;
+    let access_hash = obj.get("access_hash").and_then(Value::as_i64).unwrap_or(0);
+    Ok(tl::enums::InputChannel::Channel(tl::types::InputChannel {
+        channel_id,
+        access_hash,
+    }))
+}
+
+async fn get_entity_call(account: &Arc<AccountRuntime>, params: &Value) -> Result<Value, CallError> {
+    if let Some(username) = params.get("username").and_then(Value::as_str) {
+        let name = username.trim().trim_start_matches('@').to_string();
+        if name.is_empty() {
+            return Err(CallError::new("UsernameInvalidError", "username is empty"));
+        }
+        let result = account
+            .tg
+            .invoke_tl(&tl::functions::contacts::ResolveUsername {
+                username: name.clone(),
+                referer: None,
+            })
+            .await
+            .map_err(map_invocation_error)?;
+        let tl::enums::contacts::ResolvedPeer::Peer(resolved) = result;
+        let peer_id = match &resolved.peer {
+            tl::enums::Peer::User(user) => user.user_id,
+            tl::enums::Peer::Chat(chat) => chat.chat_id,
+            tl::enums::Peer::Channel(channel) => channel.channel_id,
+        };
+        let mut entity = json!({
+            "_": "user",
+            "id": peer_id,
+            "username": name,
+            "title": name,
+        });
+        for chat in &resolved.chats {
+            if let tl::enums::Chat::Channel(channel) = chat {
+                if channel.id == peer_id {
+                    entity = json!({
+                        "_": "channel",
+                        "id": channel.id,
+                        "access_hash": channel.access_hash.unwrap_or(0),
+                        "title": channel.title,
+                        "username": channel.username,
+                        "megagroup": channel.megagroup,
+                        "broadcast": channel.broadcast,
+                    });
+                }
+            }
+        }
+        for user in &resolved.users {
+            if let tl::enums::User::User(user) = user {
+                if user.id == peer_id {
+                    entity = json!({
+                        "_": "user",
+                        "id": user.id,
+                        "access_hash": user.access_hash.unwrap_or(0),
+                        "username": user.username,
+                        "first_name": user.first_name,
+                        "title": name,
+                    });
+                }
+            }
+        }
+        return Ok(entity);
+    }
+    if let Some(id) = params.get("id").and_then(Value::as_i64) {
+        return Ok(json!({"_": "user", "id": id}));
+    }
+    Err(CallError::new("ValueError", "username or id is required"))
+}
+
+async fn rpc_call(account: &Arc<AccountRuntime>, params: &Value) -> Result<Value, CallError> {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let args = params.get("args").cloned().unwrap_or(Value::Null);
+    match name {
+        "channels.CreateChannel" => {
+            let request = tl::functions::channels::CreateChannel {
+                broadcast: args.get("broadcast").and_then(Value::as_bool).unwrap_or(false),
+                megagroup: args.get("megagroup").and_then(Value::as_bool).unwrap_or(false),
+                for_import: args.get("for_import").and_then(Value::as_bool).unwrap_or(false),
+                forum: args.get("forum").and_then(Value::as_bool).unwrap_or(false),
+                title: args.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                about: args.get("about").and_then(Value::as_str).unwrap_or("").to_string(),
+                geo_point: None,
+                address: args.get("address").and_then(Value::as_str).map(str::to_string),
+                ttl_period: args
+                    .get("ttl_period")
+                    .and_then(Value::as_i64)
+                    .map(|value| value as i32),
+            };
+            let updates = account
+                .tg
+                .invoke_tl(&request)
+                .await
+                .map_err(map_invocation_error)?;
+            Ok(updates_to_json(updates))
+        }
+        "channels.UpdateUsername" => {
+            let channel = input_channel_from(&args)?;
+            let username = args
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('@')
+                .to_string();
+            let request = tl::functions::channels::UpdateUsername { channel, username };
+            let ok = account
+                .tg
+                .invoke_tl(&request)
+                .await
+                .map_err(map_invocation_error)?;
+            Ok(json!(ok))
+        }
+        "channels.CheckUsername" => {
+            let channel = input_channel_from(&args)?;
+            let username = args
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('@')
+                .to_string();
+            let request = tl::functions::channels::CheckUsername { channel, username };
+            let ok = account
+                .tg
+                .invoke_tl(&request)
+                .await
+                .map_err(map_invocation_error)?;
+            Ok(json!(ok))
+        }
+        "account.CheckUsername" => {
+            let username = args
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('@')
+                .to_string();
+            let request = tl::functions::account::CheckUsername { username };
+            let ok = account
+                .tg
+                .invoke_tl(&request)
+                .await
+                .map_err(map_invocation_error)?;
+            Ok(json!(ok))
+        }
+        other => Err(CallError::rpc(format!(
+            "TL-метод {other} пока не поддерживается мостом SheoUB"
+        ))),
+    }
+}
+
+async fn peer_for_chat(
+    account: &Arc<AccountRuntime>,
+    event: &HerokuEvent,
+    chat_id: i64,
+) -> Result<PeerRef, CallError> {
+    if chat_id == 0 || chat_id == event.chat_id {
+        return Ok(event.peer);
+    }
+    if let Some(peer) = account.panel_peer(chat_id) {
+        return Ok(peer);
+    }
+    if chat_id == account.id {
+        return account
+            .tg
+            .self_peer()
+            .await
+            .map_err(|err| CallError::rpc(err.to_string()));
+    }
+    Err(CallError::new(
+        "ValueError",
+        format!("чат {chat_id} недоступен для Heroku-модуля"),
+    ))
+}
+
+async fn handle_call(
+    account: &Arc<AccountRuntime>,
+    event: &HerokuEvent,
+    method: &str,
+    params: &Value,
+) -> Result<Value, CallError> {
+    match method {
+        "get_entity" | "resolve_username" => get_entity_call(account, params).await,
+        "rpc" => rpc_call(account, params).await,
+        "send_message" => {
+            let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
+            let peer = peer_for_chat(account, event, chat_id).await?;
+            let raw_text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            let text = account.sanitize_text(html_to_plain_local(raw_text));
+            let reply_to = params
+                .get("reply_to")
+                .and_then(Value::as_i64)
+                .map(|value| value as i32);
+            let sent = account
+                .tg
+                .send_text(peer, text.clone(), reply_to, false)
+                .await
+                .map_err(|err| CallError::rpc(err.to_string()))?;
+            Ok(json!({
+                "id": sent.id(),
+                "chat_id": chat_id,
+                "text": text,
+            }))
+        }
+        "edit_message" => {
+            let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
+            let message_id = params
+                .get("message_id")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| CallError::new("ValueError", "message_id is required"))?;
+            let peer = peer_for_chat(account, event, chat_id).await?;
+            let raw_text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            let text = account.sanitize_text(html_to_plain_local(raw_text));
+            let target_id = message_id as i32;
+            match account.tg.edit_text(peer, target_id, text.clone()).await {
+                Ok(()) => {
+                    account.mark_ignored_edit(chat_id, target_id);
+                }
+                Err(err) => {
+                    let lower = err.to_string().to_lowercase();
+                    if !(lower.contains("message is not modified") || lower.contains("message_not_modified")) {
+                        return Err(CallError::rpc(err.to_string()));
+                    }
+                }
+            }
+            Ok(json!({"id": message_id, "text": text}))
+        }
+        "delete_message" => {
+            let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
+            let message_id = params
+                .get("message_id")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| CallError::new("ValueError", "message_id is required"))?;
+            let peer = peer_for_chat(account, event, chat_id).await?;
+            account
+                .tg
+                .delete_message(peer, message_id as i32)
+                .await
+                .map_err(|err| CallError::rpc(err.to_string()))?;
+            Ok(json!(true))
+        }
+        "get_message" => {
+            let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
+            let message_id = params
+                .get("message_id")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| CallError::new("ValueError", "message_id is required"))?;
+            let peer = peer_for_chat(account, event, chat_id).await?;
+            let Some(message) = account.fetch_message(peer, message_id as i32).await else {
+                return Ok(Value::Null);
+            };
+            Ok(json!({
+                "id": message.id(),
+                "chat_id": chat_id,
+                "sender_id": sheo_tl::sender_user_id(&message).unwrap_or(0),
+                "text": sheo_tl::message_text(&message),
+                "is_private": event.is_private,
+            }))
+        }
+        other => Err(CallError::rpc(format!(
+            "метод {other} не поддерживается мостом SheoUB"
+        ))),
+    }
 }
 
 /// Executes a command of a Heroku module through the Python compatibility host.
 pub async fn execute(
     account: &Arc<AccountRuntime>,
     module: &HModule,
-    event: &HerokuEvent<'_>,
+    event: &HerokuEvent,
 ) -> anyhow::Result<()> {
     let Some(python) = find_python() else {
         account
@@ -490,7 +1103,7 @@ pub async fn execute(
             .send_text(
                 event.peer,
                 account.sanitize_text(
-                    "🐍 Для Heroku-модулей нужен Python: установи его или задай SHEO_PYTHON."
+                    "Для Heroku-модулей нужен Python: установи его или задай SHEO_PYTHON."
                         .to_string(),
                 ),
                 Some(event.message_id),
@@ -517,7 +1130,29 @@ pub async fn execute(
         (Value::Object(map), prefix)
     };
 
+    let reply_message = if let Some(reply_to) = event.reply_to {
+        let mut payload = json!({
+            "id": reply_to,
+            "chat_id": event.chat_id,
+            "sender_id": 0,
+            "text": "",
+            "is_private": event.is_private,
+        });
+        if let Some(message) = account.fetch_message(event.peer, reply_to).await {
+            payload["id"] = json!(message.id());
+            payload["text"] = json!(sheo_tl::message_text(&message));
+            if let Some(sender_id) = sheo_tl::sender_user_id(&message) {
+                payload["sender_id"] = json!(sender_id);
+            }
+        }
+        Some(payload)
+    } else {
+        None
+    };
+
     let payload = json!({
+        "mode": "execute",
+        "account_id": account.id,
         "module_file": module.file.display().to_string(),
         "class_name": module.class_name,
         "command": event.invoked,
@@ -532,6 +1167,7 @@ pub async fn execute(
             "text": format!("{}{} {}", event.prefix, event.invoked, event.args_raw).trim().to_string(),
             "reply_to": event.reply_to,
         },
+        "reply_message": reply_message,
     });
 
     let mut child = tokio::process::Command::new(python)
@@ -540,40 +1176,114 @@ pub async fn execute(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin.write_all(payload.to_string().as_bytes()).await?;
-    }
-    let output = tokio::time::timeout(Duration::from_secs(25), child.wait_with_output())
-        .await
-        .map_err(|_| anyhow::anyhow!("Heroku-модуль не ответил за 25 секунд"))??;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut response: Option<Value> = None;
-    for line in stdout.lines().rev() {
-        if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
-            if value.is_object() {
-                response = Some(value);
-                break;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("cannot open Python stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("cannot open Python stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("cannot open Python stderr"))?;
+
+    stdin
+        .write_all(format!("{payload}\n").as_bytes())
+        .await?;
+    stdin.flush().await?;
+
+    let stem_for_log = module.stem.clone();
+    let stderr_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr).lines();
+        let mut collected = String::new();
+        while let Ok(Some(line)) = reader.next_line().await {
+            let trimmed = line.trim_end();
+            if trimmed.is_empty() {
+                continue;
+            }
+            debug!("heroku[{stem_for_log}] {trimmed}");
+            collected.push_str(trimmed);
+            collected.push('\n');
+            if collected.len() > 12000 {
+                let cut = collected.len() - 12000;
+                let cut = cut.min(collected.len());
+                let cut = collected[cut..].find('\n').map(|idx| cut + idx + 1).unwrap_or(cut);
+                collected.drain(..cut);
             }
         }
+        collected
+    });
+
+    let mut reader = BufReader::new(stdout).lines();
+    let mut final_response: Option<Value> = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(900);
+    loop {
+        let line = match tokio::time::timeout_at(deadline, reader.next_line()).await {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => break,
+            Ok(Err(err)) => {
+                warn!("heroku[{}] stdout read failed: {err}", module.stem);
+                break;
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                anyhow::bail!("Heroku-модуль не ответил вовремя");
+            }
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            debug!("heroku[{}] {trimmed}", module.stem);
+            continue;
+        };
+        match value.get("type").and_then(Value::as_str).unwrap_or("") {
+            "call" => {
+                let id = value.get("id").cloned().unwrap_or(Value::Null);
+                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+                let params = value.get("params").cloned().unwrap_or(Value::Null);
+                let response = match handle_call(account, event, method, &params).await {
+                    Ok(result) => json!({"id": id, "ok": true, "result": result}),
+                    Err(err) => json!({"id": id, "ok": false, "error": err.to_json()}),
+                };
+                let line = format!("{response}\n");
+                if stdin.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+                let _ = stdin.flush().await;
+            }
+            "log" => {
+                let level = value
+                    .get("level")
+                    .and_then(Value::as_str)
+                    .unwrap_or("INFO")
+                    .to_ascii_uppercase();
+                let message = value.get("message").and_then(Value::as_str).unwrap_or("");
+                let text = format!("heroku[{}] {message}", module.stem);
+                match level.as_str() {
+                    "ERROR" | "CRITICAL" => warn!("{text}"),
+                    "WARNING" => warn!("{text}"),
+                    "DEBUG" => debug!("{text}"),
+                    _ => info!("{text}"),
+                }
+            }
+            "final" => {
+                final_response = Some(value);
+            }
+            _ => {}
+        }
     }
-    let Some(response) = response else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        warn!("Heroku host gave no JSON response: {stderr}");
-        anyhow::bail!("Python-хост Heroku-модуля вернул некорректный ответ");
+    drop(stdin);
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    let stderr_text = stderr_task.await.unwrap_or_default();
+
+    let Some(response) = final_response else {
+        let detail = truncate(stderr_text.trim(), 400);
+        anyhow::bail!("Python-хост Heroku-модуля завершился без ответа{}", if detail.is_empty() { String::new() } else { format!(": {detail}") });
     };
-    if let Some(err) = response.get("error").and_then(Value::as_str) {
-        account
-            .tg
-            .send_text(
-                event.peer,
-                account.sanitize_text(format!("🐍 Heroku-модуль «{}»: {err}", module.name)),
-                Some(event.message_id),
-                false,
-            )
-            .await?;
-        return Ok(());
-    }
 
     if let Some(db) = response.get("db").and_then(Value::as_object) {
         let mut store = account
@@ -586,36 +1296,17 @@ pub async fn execute(
         store.save()?;
     }
 
-    let peer = event.peer;
-    if let Some(actions) = response.get("actions").and_then(Value::as_array) {
-        for action in actions {
-            let kind = action.get("type").and_then(Value::as_str).unwrap_or("");
-            let text = account.sanitize_text(html_to_plain(
-                action.get("text").and_then(Value::as_str).unwrap_or(""),
-            ));
-            match kind {
-                "edit" => {
-                    if let Err(err) = account.tg.edit_text(peer, event.message_id, text.clone()).await {
-                        debug!("Heroku edit failed ({err}); sending a new message");
-                        let _ = account.tg.send_text(peer, text, Some(event.message_id), false).await;
-                    }
-                }
-                "send" => {
-                    if !text.is_empty() {
-                        let _ = account.tg.send_text(peer, text, Some(event.message_id), false).await;
-                    }
-                }
-                "delete" => {
-                    let _ = account.tg.delete_message(peer, event.message_id).await;
-                    break;
-                }
-                _ => {}
-            }
+    if let Some(err) = response.get("error").and_then(Value::as_str) {
+        if !err.trim().is_empty() {
+            let text = account.sanitize_text(format!("Ошибка Heroku-модуля «{}»: {err}", module.name));
+            let _ = account
+                .tg
+                .send_text(event.peer, text, Some(event.message_id), false)
+                .await;
         }
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -645,5 +1336,30 @@ class DemoMod(loader.Module):
         assert_eq!(meta.commands[0].name, "democmd");
         assert_eq!(meta.commands[0].aliases, vec!["dm".to_string()]);
         assert_eq!(meta.commands[0].description, "сделать что-то");
+    }
+
+    #[test]
+    fn parses_meta_banner_developer_version_requires() {
+        let source = r#"# meta developer: @sheomod
+# meta banner: https://example.com/banner.png
+# requires: aiohttp pillow
+__version__ = (1, 2, 3)
+
+@loader.tds
+class MetaMod(loader.Module):
+    """Meta description"""
+    strings = {"name": "MetaMod"}
+
+    @loader.command()
+    async def metacmd(self, message):
+        """Meta command doc"""
+"#;
+        let meta = parse_module(source, Path::new("meta_mod.py")).expect("parsed");
+        assert_eq!(meta.developer.as_deref(), Some("@sheomod"));
+        assert_eq!(meta.banner.as_deref(), Some("https://example.com/banner.png"));
+        assert_eq!(meta.version.as_deref(), Some("1.2.3"));
+        assert_eq!(meta.requires, vec!["aiohttp".to_string(), "pillow".to_string()]);
+        assert_eq!(meta.description, "Meta description");
+        assert_eq!(meta.commands[0].description, "Meta command doc");
     }
 }

@@ -115,10 +115,18 @@ impl SettingsModule {
             .map(|cfg| cfg.plugins.enabled)
             .unwrap_or(false);
 
+        let view_label = if ctx.account.rich_view() {
+            t(lang, "settings.view_rich")
+        } else {
+            t(lang, "settings.view_plain")
+        };
+        let columns = ctx.account.help_columns().to_string();
         let rows = vec![
             vec![t(lang, "settings.prefix"), prefix.clone()],
             vec![t(lang, "settings.prefixes"), prefixes],
             vec![t(lang, "settings.lang"), format!("{} ({})", lang.label(), lang.code())],
+            vec![t(lang, "settings.view"), view_label],
+            vec![t(lang, "settings.columns"), columns],
             vec![t(lang, "settings.brand"), theme.brand.clone()],
             vec![t(lang, "settings.sub_bullet"), theme.sub_bullet.clone()],
             vec![t(lang, "settings.icon_ok"), theme.icons.ok.clone()],
@@ -147,7 +155,7 @@ impl SettingsModule {
                 t(lang, "settings.keys_title"),
                 false,
                 vec![sheo_ui::Block::Paragraph(format!(
-                    "prefix, lang, brand, sub_bullet, allow_nonstandart_prefixes, icon.ok, icon.err, icon.info, icon.warn, icon.bullet, icon.arrow, icon.command, icon.module, icon.star, icon.clock, icon.user"
+                    "prefix, lang, view, help.columns, brand, sub_bullet, allow_nonstandart_prefixes, icon.ok, icon.err, icon.info, icon.warn, icon.bullet, icon.arrow, icon.command, icon.module, icon.star, icon.clock, icon.user"
                 ))],
             )
             .footer(tf(lang, "settings.footer", &[("prefix", &prefix)]));
@@ -165,7 +173,7 @@ impl SettingsModule {
             return ctx.reply_page(page).await;
         }
         let key = args[0].to_lowercase();
-        let value = args[1..].join(" ");
+        let mut value = args[1..].join(" ");
 
         let lang_ok = matches!(value.to_lowercase().as_str(), "ru" | "en");
 
@@ -184,8 +192,18 @@ impl SettingsModule {
             }
             "brand" => "theme.brand".to_string(),
             "sub_bullet" => "theme.sub_bullet".to_string(),
+            "view" | "menu.view" => {
+                let mode = match value.trim().to_lowercase().as_str() {
+                    "rich" | "full" | "rich_mode" | "расширенный" => "rich",
+                    "plain" | "text" | "обычный" => "plain",
+                    _ => return self.bad_value(ctx, "settings.view_invalid").await,
+                };
+                value = mode.to_string();
+                "settings.view".to_string()
+            }
             "help.columns" => {
-                if matches!(value.as_str(), "1" | "2" | "3") {
+                if matches!(value.trim(), "1" | "2" | "3" | "4") {
+                    value = value.trim().to_string();
                     "help.columns".to_string()
                 } else {
                     return self.bad_value(ctx, "settings.help_columns_invalid").await;

@@ -445,30 +445,37 @@ async fn run_heroku_command(
     let prefix = account.prefix_for(sender_id);
     let event = crate::heroku_mods::HerokuEvent {
         peer,
-        invoked,
-        args_raw: args,
+        invoked: invoked.to_string(),
+        args_raw: args.to_string(),
         chat_id: chat,
         message_id: message.id(),
         sender_id,
         is_private: chat > 0,
         reply_to: sheo_tl::reply_to_message_id(message),
-        prefix: &prefix,
+        prefix,
     };
-    if let Err(err) = crate::heroku_mods::execute(account, &module, &event).await {
-        warn!("Heroku module {} failed: {err:#}", module.name);
-        let lang = account.lang();
-        let theme = account.theme();
-        let text = account.sanitize_text(format!(
-            "{} {}",
-            theme.icons.err,
-            tf(
-                lang,
-                "error.command_failed",
-                &[("error", &err.to_string())]
-            )
-        ));
-        let _ = account.tg.send_text(peer, text, Some(message.id()), false).await;
-    }
+    let task_account = std::sync::Arc::clone(account);
+    let message_id = message.id();
+    tokio::spawn(async move {
+        if let Err(err) = crate::heroku_mods::execute(&task_account, &module, &event).await {
+            warn!("Heroku module {} failed: {err:#}", module.name);
+            let lang = task_account.lang();
+            let theme = task_account.theme();
+            let text = task_account.sanitize_text(format!(
+                "{} {}",
+                theme.icons.err,
+                tf(
+                    lang,
+                    "error.command_failed",
+                    &[("error", &err.to_string())]
+                )
+            ));
+            let _ = task_account
+                .tg
+                .send_text(peer, text, Some(message_id), false)
+                .await;
+        }
+    });
     Ok(())
 }
 

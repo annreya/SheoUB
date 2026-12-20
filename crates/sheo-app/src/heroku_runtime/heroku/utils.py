@@ -1,11 +1,92 @@
-"""Subset of Heroku utils used by simple text modules."""
+"""Subset of Heroku utils used by Heroku (Python) modules in SheoUB."""
 
 import html as _html
+import json
 import random
 import shlex
 import string
+import sys
+import threading
 
 _ctx_ref = None
+_OUT = None
+_CALL_ID = 0
+_WRITE_LOCK = threading.Lock()
+_BRIDGE_LOCK = threading.Lock()
+
+
+def set_protocol_stream(stream):
+    global _OUT
+    _OUT = stream
+
+
+def emit_event(payload):
+    stream = _OUT or sys.__stdout__
+    line = json.dumps(payload, ensure_ascii=False) + "\n"
+    with _WRITE_LOCK:
+        stream.write(line)
+        stream.flush()
+
+
+def wrap_result(value):
+    try:
+        from herokutl import types as hk_types
+    except Exception:
+        return value
+    if isinstance(value, dict):
+        return hk_types.Entity(**{key: wrap_result(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return [wrap_result(item) for item in value]
+    return value
+
+
+def _make_error(error):
+    try:
+        from herokutl import errors as hk_errors
+    except Exception:
+        return RuntimeError(str(error))
+    etype = str((error or {}).get("type") or "RpcError")
+    message = str((error or {}).get("message") or etype)
+    cls = getattr(hk_errors, etype, None)
+    if not isinstance(cls, type) or not issubclass(cls, Exception):
+        cls = type(etype, (hk_errors.RpcError,), {})
+        setattr(hk_errors, etype, cls)
+    exc = cls(message)
+    if etype in ("FloodWaitError", "FloodPremiumWaitError", "SlowModeWaitError"):
+        try:
+            exc.seconds = int(error.get("value") or 0)
+        except Exception:
+            exc.seconds = 0
+    elif error.get("value") is not None:
+        try:
+            exc.value = int(error.get("value"))
+        except Exception:
+            pass
+    return exc
+
+
+def bridge_call(method, params=None):
+    global _CALL_ID
+    with _BRIDGE_LOCK:
+        _CALL_ID += 1
+        call_id = _CALL_ID
+        emit_event({"type": "call", "id": call_id, "method": method, "params": params or {}})
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                raise RuntimeError("SheoUB host closed the bridge")
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+            except Exception:
+                continue
+            if data.get("id") != call_id:
+                continue
+            if data.get("ok"):
+                return wrap_result(data.get("result"))
+            raise _make_error(data.get("error"))
 
 
 class _Ctx:
@@ -52,6 +133,10 @@ def get_entity_id(entity):
     return getattr(entity, "id", entity)
 
 
+def get_peer_id(entity):
+    return get_entity_id(entity)
+
+
 def get_display_name(entity, *args, **kwargs):
     return (
         getattr(entity, "first_name", None)
@@ -86,8 +171,8 @@ async def answer(message, response=None, reply_markup=None, file=None, **kwargs)
     return await message.edit(text)
 
 
-def answer_file(message, file=None, caption="", **kwargs):
-    return message.edit(caption or "")
+async def answer_file(message, file=None, caption="", **kwargs):
+    return await message.edit(caption or "")
 
 
 async def send_file(message, file=None, caption="", **kwargs):
@@ -95,7 +180,7 @@ async def send_file(message, file=None, caption="", **kwargs):
 
 
 def get_platform_emoji(*args, **kwargs):
-    return "⚙️"
+    return "🪐"
 
 
 def get_named_platform(*args, **kwargs):
