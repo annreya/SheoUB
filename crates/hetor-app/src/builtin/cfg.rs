@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use hetor_core::util::{escape_html, fill_placeholders};
 use hetor_core::{Lang, t};
 
@@ -1147,33 +1147,18 @@ pub async fn run_command(ctx: &CommandContext) -> anyhow::Result<()> {
     account.answer_html(ctx, html, false).await
 }
 
-/// Consumes a pending value input from `.cfg` (value is sent as the next plain message).
-pub async fn consume_pending_input(
-    account: &AccountRuntime,
-    chat_id: i64,
-    peer: hetor_tl::PeerRef,
-    message_id: i32,
-    text: &str,
-) -> bool {
-    let Some(payload) = account.take_pending_input(chat_id) else {
-        return false;
-    };
+fn build_pending_result(account: &AccountRuntime, payload: &Value, text: &str) -> (String, String) {
     let mod_id = payload.get("mod").and_then(|v| v.as_str()).unwrap_or("");
     let opt_id = payload.get("opt").and_then(|v| v.as_str()).unwrap_or("");
     let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("set");
-    let panel_inline = payload
-        .get("inline_message_id")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let panel_chat = payload.get("chat_id").and_then(|v| v.as_i64());
-    let panel_message = payload.get("message_id").and_then(|v| v.as_i64());
     let lang = account.lang();
     let trimmed = text.trim();
     let cancelled = trimmed.eq_ignore_ascii_case("отмена") || trimmed.eq_ignore_ascii_case("cancel");
-    let (panel_html, fallback_html): (String, String) = if cancelled {
+    if cancelled {
         let html = format!("<b>{}</b>", escape_html("Действие отменено"));
-        (html.clone(), html)
-    } else if let (Some(module), Some(opt)) = (
+        return (html.clone(), html);
+    }
+    if let (Some(module), Some(opt)) = (
         module_def(mod_id),
         module_def(mod_id).and_then(|m| option_def(m, opt_id)),
     ) {
@@ -1211,20 +1196,36 @@ pub async fn consume_pending_input(
             }
             _ => set_val(account, module, opt, trimmed),
         };
-        match result {
-            Ok(_) => {
-                let html = render_saved(account, module, opt, false, false);
-                (html, String::new())
-            }
+        return match result {
+            Ok(_) => (render_saved(account, module, opt, false, false), String::new()),
             Err(error) => {
                 let html = render_validation_error(account, module.id, opt.id, &error);
                 (html.clone(), html)
             }
-        }
-    } else {
-        let html = format!("<b>{}</b>", escape_html("Модуль или параметр не найден"));
-        (html.clone(), html)
+        };
+    }
+    let html = format!("<b>{}</b>", escape_html("Модуль или параметр не найден"));
+    (html.clone(), html)
+}
+
+/// Consumes a pending value input from `.cfg` (value is sent as the next plain message).
+pub async fn consume_pending_input(
+    account: &AccountRuntime,
+    chat_id: i64,
+    peer: hetor_tl::PeerRef,
+    message_id: i32,
+    text: &str,
+) -> bool {
+    let Some(payload) = account.take_pending_input(chat_id) else {
+        return false;
     };
+    let panel_inline = payload
+        .get("inline_message_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let panel_chat = payload.get("chat_id").and_then(|v| v.as_i64());
+    let panel_message = payload.get("message_id").and_then(|v| v.as_i64());
+    let (panel_html, fallback_html) = build_pending_result(account, &payload, text);
 
     let mut edited_panel = false;
     if let Some(api) = account.bot_api() {
@@ -1251,6 +1252,38 @@ pub async fn consume_pending_input(
             let plain = account.sanitize_text("<b>Сохранено</b>".to_string());
             let _ = account.tg.edit_html(peer, message_id, plain).await;
         }
+    }
+    true
+}
+
+/// Same as `consume_pending_input`, but for input sent in the private chat with the bot.
+pub async fn consume_pending_input_bot(
+    account: &AccountRuntime,
+    api: &std::sync::Arc<crate::botapi::BotApi>,
+    chat_id: i64,
+    text: &str,
+) -> bool {
+    let Some(payload) = account.take_pending_input(chat_id) else {
+        return false;
+    };
+    let panel_inline = payload
+        .get("inline_message_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let panel_message = payload.get("message_id").and_then(|v| v.as_i64());
+    let (panel_html, _) = build_pending_result(account, &payload, text);
+    let sanitized = account.sanitize_html(panel_html);
+    if let Some(message_id) = panel_message {
+        let _ = crate::builtin::help::edit_panel(
+            api.as_ref(),
+            panel_inline.as_deref(),
+            Some(chat_id),
+            Some(message_id),
+            &sanitized,
+        )
+        .await;
+    } else {
+        let _ = api.send_message(chat_id, &sanitized, None).await;
     }
     true
 }

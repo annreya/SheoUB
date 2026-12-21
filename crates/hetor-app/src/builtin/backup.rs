@@ -135,15 +135,19 @@ fn backup_filename(kind: BackupKind) -> String {
     format!("{}-{day}-{month}-{year}-{hour}-{minute}.backup", kind.file_prefix())
 }
 
-fn backup_caption(kind: BackupKind, prefix: &str) -> String {
+fn backup_message_html(kind: BackupKind, prefix: &str) -> String {
     let command = hetor_core::util::escape_html(&kind.restore_command(prefix));
     let intro = match kind {
         BackupKind::All => "Это ваша резервная копия базы и модулей.",
         BackupKind::Db => "Это ваша резервная копия базы.",
         BackupKind::Mods => "Это ваша резервная копия модулей.",
     };
+    let buttons = crate::botapi::rich_button_row(&[(
+        "Восстановить".to_string(),
+        format!("bkr:{}", kind.code()),
+    )]);
     format!(
-        "👆 <b>{intro} Не передавайте её никому, она содержит личную информацию. Чтобы восстановить её, используйте</b> <pre><code class=\"language-hetor\">{command}</code></pre> <b>в ответ на этот файл.</b>"
+        "<tg-document src=\"tg://document?id=backup\"></tg-document>\n<blockquote expandable><b>{intro}</b> Не передавайте её никому, она содержит личную информацию. Чтобы восстановить её, используйте <pre><code class=\"language-hetor\">{command}</code></pre> в ответ на этот файл.</blockquote>\n{buttons}"
     )
 }
 
@@ -170,22 +174,12 @@ fn backup_reply_html(kind: BackupKind, link: &str) -> String {
     )
 }
 
-fn restore_keyboard(kind: BackupKind) -> Value {
-    json!({
-        "inline_keyboard": [[{
-            "text": "↪️ Восстановить",
-            "callback_data": format!("bkr:{}", kind.code()),
-        }]]
-    })
-}
-
-/// Sends backup bytes as a document into the «Backups» topic and returns the message link.
+/// Sends backup bytes as a rich message with a document into the «Backups» topic and returns the link.
 pub async fn send_backup_to_group(
     account: &AccountRuntime,
     kind: BackupKind,
     bytes: &[u8],
     file_name: &str,
-    caption: &str,
 ) -> anyhow::Result<String> {
     let (_peer, topic_id) = forums::backups_topic(account).await?;
     let channel_id = forums::ensure_bot_member(account).await?;
@@ -193,15 +187,16 @@ pub async fn send_backup_to_group(
         .bot_api()
         .ok_or_else(|| anyhow::anyhow!("инлайн-бот недоступен для отправки резервной копии"))?;
     let chat_id = forums::bot_chat_id(channel_id);
+    let html = backup_message_html(kind, &account.prefix());
     let message_id = api
-        .send_document_topic_raw(
+        .send_rich_document_topic_raw(
             chat_id,
             Some(i64::from(topic_id)),
             file_name,
             bytes.to_vec(),
             "application/octet-stream",
-            caption,
-            Some(restore_keyboard(kind)),
+            &html,
+            "backup",
         )
         .await?;
     if message_id == 0 {
@@ -221,10 +216,8 @@ impl BackupModule {
             Ok(result) => result,
             Err(err) => return self.failed(ctx, &err).await,
         };
-        let prefix = ctx.account.prefix();
         let file_name = backup_filename(kind);
-        let caption = backup_caption(kind, &prefix);
-        match send_backup_to_group(&ctx.account, kind, &bytes, &file_name, &caption).await {
+        match send_backup_to_group(&ctx.account, kind, &bytes, &file_name).await {
             Ok(link) => {
                 let html = backup_reply_html(kind, &link);
                 let text = backup_reply_text(kind, &link);
@@ -495,6 +488,26 @@ pub fn restore_mods_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Resul
     Ok(count)
 }
 
+fn find_document_file_id(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(map) => {
+            if let Some(doc) = map.get("document") {
+                if let Some(file_id) = doc.get("file_id").and_then(Value::as_str) {
+                    return Some(file_id);
+                }
+            }
+            for child in map.values() {
+                if let Some(found) = find_document_file_id(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(find_document_file_id),
+        _ => None,
+    }
+}
+
 /// Handles the «Восстановить» inline button attached to a backup document.
 pub async fn handle_restore_callback(
     account: &AccountRuntime,
@@ -504,9 +517,7 @@ pub async fn handle_restore_callback(
     query: &Value,
 ) -> bool {
     let kind = BackupKind::from_code(kind_code);
-    let file_id = query
-        .pointer("/message/document/file_id")
-        .and_then(Value::as_str)
+    let file_id = find_document_file_id(query.get("message").unwrap_or(&Value::Null))
         .map(str::to_string);
     let (Some(kind), Some(file_id)) = (kind, file_id) else {
         api.answer_callback(cb_id, "Файл резервной копии не найден", true).await;
@@ -562,8 +573,7 @@ pub fn spawn_periodic(account: Arc<AccountRuntime>) {
             let result = async {
                 let (bytes, _) = build_all_backup(&account)?;
                 let file_name = backup_filename(BackupKind::All);
-                let caption = backup_caption(BackupKind::All, &account.prefix());
-                send_backup_to_group(&account, BackupKind::All, &bytes, &file_name, &caption).await
+                send_backup_to_group(&account, BackupKind::All, &bytes, &file_name).await
             }
             .await;
             match result {

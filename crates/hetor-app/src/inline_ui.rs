@@ -62,7 +62,18 @@ pub async fn start(account: Arc<AccountRuntime>) -> Option<Arc<BotApi>> {
                 .filter(|value| !value.trim().is_empty())
                 .or(Some(name.as_str()).filter(|value| !value.is_empty()))
             {
-                unlock_bot(account.as_ref(), username).await;
+                let already_unlocked = account
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|store| store.get::<bool>("inline_bot.unlocked"))
+                    .unwrap_or(false);
+                if !already_unlocked && unlock_bot(account.as_ref(), username).await {
+                    if let Ok(mut store) = account.store.lock() {
+                        let _ = store.set("inline_bot.unlocked", &true);
+                        let _ = store.save();
+                    }
+                }
             }
         }
         Err(err) => {
@@ -80,17 +91,27 @@ pub async fn start(account: Arc<AccountRuntime>) -> Option<Arc<BotApi>> {
 }
 
 /// Sends `/start` to the bot so Telegram lets it message the account owner.
-async fn unlock_bot(account: &AccountRuntime, username: &str) {
+async fn unlock_bot(account: &AccountRuntime, username: &str) -> bool {
     match account.tg.resolve_username(username).await {
         Ok(Some(peer)) => match account.tg.send_text(peer, "/start".to_string(), None, false).await {
             Ok(sent) => {
                 let _ = account.tg.delete_message(peer, sent.id()).await;
                 debug!("inline bot: /start sent to @{username}");
+                true
             }
-            Err(err) => warn!("inline bot: cannot send /start: {err}"),
+            Err(err) => {
+                warn!("inline bot: cannot send /start: {err}");
+                false
+            }
         },
-        Ok(None) => warn!("inline bot: @{username} was not resolved"),
-        Err(err) => warn!("inline bot: cannot resolve @{username}: {err}"),
+        Ok(None) => {
+            warn!("inline bot: @{username} was not resolved");
+            false
+        }
+        Err(err) => {
+            warn!("inline bot: cannot resolve @{username}: {err}");
+            false
+        }
     }
 }
 
@@ -115,6 +136,13 @@ async fn poll_loop(account: Arc<AccountRuntime>, api: Arc<BotApi>) {
                             crate::builtin::help::handle_inline_query(&account, &api, query).await
                         {
                             warn!("inline query failed: {err:#}");
+                        }
+                    }
+                    if let Some(message) = update.get("message") {
+                        if let Err(err) =
+                            crate::builtin::help::handle_bot_message(&account, &api, message).await
+                        {
+                            warn!("bot message failed: {err:#}");
                         }
                     }
                 }

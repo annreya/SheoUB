@@ -376,6 +376,17 @@ impl LoaderModule {
         };
         let name = raw.to_lowercase();
         let native = ctx.registry.module_by_name(&name).is_some();
+        if native {
+            let message = if lang == Lang::En {
+                "Core modules cannot be disabled."
+            } else {
+                "Основные модули нельзя выключать."
+            };
+            let page = Page::new()
+                .h2(format!("{} {}", theme.icons.warn, t(lang, "loader.title")))
+                .p(message.to_string());
+            return ctx.reply_page(page).await;
+        }
         let heroku = if native {
             None
         } else {
@@ -760,6 +771,21 @@ impl LoaderModule {
             let html = apply_template(&hk_loader(lang, "no_class"), &[("prefix", &prefix)]);
             return reply_html(ctx, &html).await;
         }
+        if names.iter().any(|name| {
+            ctx.registry
+                .module_by_name(&name.to_lowercase())
+                .is_some()
+        }) {
+            let message = if lang == Lang::En {
+                "Core modules cannot be unloaded."
+            } else {
+                "Основные модули нельзя выгрузить."
+            };
+            let page = Page::new()
+                .h2(format!("{} {}", ctx.account.theme().icons.warn, t(lang, "loader.title")))
+                .p(message.to_string());
+            return ctx.reply_page(page).await;
+        }
         let modules = heroku_mods::scan(&ctx.account);
         let mut unloaded: Vec<HModule> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
@@ -895,6 +921,12 @@ pub(crate) async fn install_module_source(
     let Some(meta) = heroku_mods::parse_module(source, &target) else {
         return Err("Не удалось распознать модуль: не найден класс loader.Module или команды".to_string());
     };
+    if account.registry.module_by_name(&meta.name.to_lowercase()).is_some()
+        || account.registry.module_by_name(&meta.stem.to_lowercase()).is_some()
+        || account.registry.module_by_name(&meta.class_name.to_lowercase()).is_some()
+    {
+        return Err("Основной модуль нельзя загрузить как внешний.".to_string());
+    }
     hetor_core::util::atomic_write(&target, source.as_bytes()).map_err(|err| err.to_string())?;
     let mut installed: Vec<String> = Vec::new();
     if !meta.requires.is_empty() {

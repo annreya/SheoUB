@@ -566,8 +566,6 @@ fn render_module(
     } else {
         html.push_str(&rich_button_row(&[(hide_label, action("h"))]));
         html.push('\n');
-        html.push_str(&rich_button_row(&[(toggle_label, action("t"))]));
-        html.push('\n');
     }
     Some(account.sanitize_html(html))
 }
@@ -625,6 +623,9 @@ fn toggle_module_disabled(account: &AccountRuntime, entry: &ModEntry) -> anyhow:
         .store
         .lock()
         .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+    if entry.heroku.is_none() {
+        anyhow::bail!("core modules cannot be disabled");
+    }
     if let Some(module) = &entry.heroku {
         let mut list: Vec<String> = store.get("heroku_modules.disabled").unwrap_or_default();
         let now_disabled = if list.iter().any(|item| item.eq_ignore_ascii_case(&module.stem)) {
@@ -680,7 +681,20 @@ fn decode_rich_callback(raw: &str) -> String {
     ] {
         if let Ok(bytes) = engine.decode(raw) {
             if let Ok(text) = String::from_utf8(bytes) {
-                if text.starts_with("h:") || text.starts_with("c:") || text.starts_with("g:") || text.starts_with("a:") || text.starts_with("l:") || text.starts_with("m:") || text.starts_with('/') {
+                if text.starts_with("h:")
+                    || text.starts_with("c:")
+                    || text.starts_with("g:")
+                    || text.starts_with("a:")
+                    || text.starts_with("l:")
+                    || text.starts_with("m:")
+                    || text.starts_with("onb:")
+                    || text.starts_with("menu:")
+                    || text.starts_with("set:")
+                    || text.starts_with("bkr:")
+                    || text.starts_with("log:")
+                    || (text.len() == 32 && text.chars().all(|ch| ch.is_ascii_hexdigit()))
+                    || text.starts_with('/')
+                {
                     return text;
                 }
             }
@@ -691,9 +705,7 @@ fn decode_rich_callback(raw: &str) -> String {
 
 /// Owners, co-owners and sudo users may use the shared rich/inline panel just like the account owner.
 fn panel_user_allowed(account: &AccountRuntime, from_id: i64) -> bool {
-    from_id == account.id
-        || account.owners_list().contains(&from_id)
-        || account.sudo_list().contains(&from_id)
+    from_id == account.id || account.owners_list().contains(&from_id)
 }
 
 /// Handles a Bot API `inline_query` coming from the userbot's own inline panel request.
@@ -741,43 +753,202 @@ pub(crate) async fn edit_panel(
     Ok(())
 }
 
-/// Sends the first-run onboarding flow (once per account) into Saved Messages.
+/// Sends the one-time first-run onboarding flow into the private chat with the created bot.
 pub async fn start_onboarding(account: &Arc<AccountRuntime>) {
-    let done = account
+    let (done, started) = account
         .store
         .lock()
         .ok()
-        .and_then(|store| store.get::<bool>("onboarding.done"))
-        .unwrap_or(false);
-    if done {
+        .map(|store| {
+            (
+                store.get::<bool>("onboarding.done").unwrap_or(false),
+                store.get::<bool>("onboarding.started").unwrap_or(false),
+            )
+        })
+        .unwrap_or((false, false));
+    if done || started {
         return;
     }
-    if account.bot_api().is_none() {
-        return;
-    }
-    let Ok(peer) = account.tg.self_peer().await else {
+    let Some(api) = account.bot_api() else {
         return;
     };
     let chat_id = account.id;
-    let body = "Добро пожаловать в hetor!\n\nЮзербот установлен. Давайте быстро настроим язык и периодичность резервных копий.";
-    let html = format!(
-        "<p>{}</p>\n{}",
-        esc(&body).replace('\n', "<br>"),
-        rich_button_row(&[(
-            "Продолжить".to_string(),
-            "onb:step:lang".to_string()
-        )])
-    );
-    let html = account.sanitize_html(html);
-    match crate::inline_panel::send_article(account, peer, chat_id, "Добро пожаловать", "hetor установлен", html).await {
-        Ok(()) => {
-            if let Ok(mut store) = account.store.lock() {
-                let _ = store.set("onboarding.started", &true);
-                let _ = store.save();
-            }
-        }
-        Err(err) => tracing::warn!("onboarding: cannot send welcome: {err:#}"),
+    let html = account.sanitize_html(onboarding_welcome_html());
+    if let Ok(mut store) = account.store.lock() {
+        let _ = store.set("onboarding.started", &true);
+        let _ = store.save();
     }
+    if let Err(err) = api.send_rich_message_topic_raw(chat_id, None, &html).await {
+        tracing::warn!("onboarding: cannot send welcome to bot chat: {err:#}");
+        if let Ok(mut store) = account.store.lock() {
+            let _ = store.set("onboarding.started", &false);
+            let _ = store.save();
+        }
+    }
+}
+
+fn onboarding_welcome_html() -> String {
+    let body = "Добро пожаловать в hetor!\n\nЮзербот установлен. Здесь, в этом боте, вы один раз настраиваете его под себя: язык, префикс, резервные копии и остальные модули. Доступ к боту есть только у владельца и его овнеров.";
+    format!(
+        "<h1>hetor</h1>\n<p>{}</p>\n{}",
+        esc(body).replace('\n', "<br>"),
+        rich_button_row(&[("Продолжить".to_string(), "onb:step:lang".to_string())])
+    )
+}
+
+fn hub_html(account: &AccountRuntime) -> String {
+    let prefix = esc(&account.prefix());
+    format!(
+        "<h1>hetor</h1>\n<p>Настройка юзербота. Текущий префикс: <code>{prefix}</code></p>\n{}\n{}\n{}",
+        rich_button_row(&[
+            ("Конфигурация".to_string(), "g:home".to_string()),
+            ("Язык".to_string(), "menu:lang".to_string()),
+        ]),
+        rich_button_row(&[
+            ("Префикс".to_string(), "menu:prefix".to_string()),
+            ("Бэкапы".to_string(), "menu:backup".to_string()),
+        ]),
+        rich_button_row(&[
+            ("Модули".to_string(), "menu:help".to_string()),
+            ("Закрыть".to_string(), "menu:close".to_string()),
+        ])
+    )
+}
+
+fn language_panel_html() -> String {
+    format!(
+        "<h1>Язык</h1>\n<p>Выберите язык интерфейса юзербота:</p>\n{}\n{}",
+        rich_button_row(&[
+            ("Русский".to_string(), "set:lang:ru".to_string()),
+            ("English".to_string(), "set:lang:en".to_string()),
+        ]),
+        rich_button_row(&[
+            ("Українська".to_string(), "set:lang:uk".to_string()),
+            ("Назад".to_string(), "menu:home".to_string()),
+        ])
+    )
+}
+
+fn prefix_panel_html(account: &AccountRuntime) -> String {
+    let current = esc(&account.prefix());
+    format!(
+        "<h1>Префикс</h1>\n<p>Сейчас: <code>{current}</code>. Выберите новый префикс:</p>\n{}\n{}",
+        rich_button_row(&[
+            (".".to_string(), "set:prefix:.".to_string()),
+            ("!".to_string(), "set:prefix:!".to_string()),
+            ("/".to_string(), "set:prefix:/".to_string()),
+            ("&".to_string(), "set:prefix:&".to_string()),
+            (",".to_string(), "set:prefix:,".to_string()),
+        ]),
+        rich_button_row(&[
+            ("Свой префикс".to_string(), "set:prefix:custom".to_string()),
+            ("Назад".to_string(), "menu:home".to_string()),
+        ])
+    )
+}
+
+fn backup_panel_html(account: &AccountRuntime) -> String {
+    let hours = account
+        .store
+        .lock()
+        .ok()
+        .and_then(|store| store.get::<u64>("backup.period_hours"))
+        .unwrap_or(0);
+    let current = if hours == 0 {
+        "выключены".to_string()
+    } else {
+        format!("каждые {hours} ч.")
+    };
+    format!(
+        "<h1>Резервные копии</h1>\n<p>Автобэкапы: {current}. Копии отправляются только в топик «Backups».</p>\n{}\n{}",
+        rich_button_row(&[
+            ("6 часов".to_string(), "set:backup:6".to_string()),
+            ("12 часов".to_string(), "set:backup:12".to_string()),
+            ("24 часа".to_string(), "set:backup:24".to_string()),
+        ]),
+        rich_button_row(&[
+            ("Выключить".to_string(), "set:backup:0".to_string()),
+            ("Назад".to_string(), "menu:home".to_string()),
+        ])
+    )
+}
+
+async fn send_bot_hub(account: &AccountRuntime, api: &BotApi, chat_id: i64) {
+    let html = account.sanitize_html(hub_html(account));
+    if let Err(err) = api.send_rich_message_topic_raw(chat_id, None, &html).await {
+        tracing::warn!("bot hub: cannot send menu: {err:#}");
+    }
+}
+
+/// Handles private messages addressed to the bot created for the userbot.
+pub async fn handle_bot_message(
+    account: &Arc<AccountRuntime>,
+    api: &Arc<BotApi>,
+    message: &Value,
+) -> anyhow::Result<()> {
+    let chat_id = message.pointer("/chat/id").and_then(Value::as_i64).unwrap_or(0);
+    let chat_type = message.pointer("/chat/type").and_then(Value::as_str).unwrap_or("");
+    let from_id = message.pointer("/from/id").and_then(Value::as_i64).unwrap_or(0);
+    if chat_type != "private" || chat_id == 0 || chat_id != from_id {
+        return Ok(());
+    }
+    if !panel_user_allowed(account, from_id) {
+        return Ok(());
+    }
+    let text = message
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        return Ok(());
+    }
+    if account.has_pending_input(chat_id) {
+        if let Some(payload) = account.take_pending_input(chat_id) {
+            if payload.get("kind").and_then(Value::as_str) == Some("bot_prefix") {
+                let candidate = text.trim().to_string();
+                let valid = !candidate.is_empty()
+                    && !candidate.contains(char::is_whitespace)
+                    && (candidate.chars().count() == 1 || account.allow_nonstandard_prefixes());
+                if valid {
+                    if let Ok(mut store) = account.store.lock() {
+                        store.set("settings.prefix", &candidate)?;
+                        store.remove("settings.prefixes");
+                        store.save()?;
+                    }
+                    let html = account.sanitize_html(format!(
+                        "<p>Префикс изменён на <code>{}</code>.</p>\n{}",
+                        esc(&candidate),
+                        rich_button_row(&[("Меню".to_string(), "menu:home".to_string())])
+                    ));
+                    let _ = api.send_rich_message_topic_raw(chat_id, None, &html).await;
+                } else {
+                    let html = "<p>Недопустимый префикс. Отправьте один символ без пробелов.</p>";
+                    let _ = api.send_rich_message_topic_raw(chat_id, None, html).await;
+                    account.set_pending_input(chat_id, json!({"kind": "bot_prefix"}));
+                }
+                return Ok(());
+            }
+            crate::builtin::cfg::consume_pending_input_bot(account, api, chat_id, &text).await;
+            return Ok(());
+        }
+    }
+    let lower = text.to_lowercase();
+    if lower.starts_with("/start") || lower.starts_with("/menu") || lower.starts_with("/settings") {
+        let done = account
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get::<bool>("onboarding.done"))
+            .unwrap_or(false);
+        if !done {
+            start_onboarding(account).await;
+        } else {
+            send_bot_hub(account, api, chat_id).await;
+        }
+    }
+    Ok(())
 }
 
 /// Handles a Bot API `callback_query` produced by the interactive help panel.
@@ -811,7 +982,16 @@ pub async fn handle_callback(
     }
 
     // Full traceback button on an error log message.
-    if data.len() == 32 && data.chars().all(|ch| ch.is_ascii_hexdigit()) {
+    let traceback_token = data
+        .strip_prefix("log:")
+        .or_else(|| {
+            if data.len() == 32 && data.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                Some(data.as_str())
+            } else {
+                None
+            }
+        });
+    if let Some(token) = traceback_token {
         let thread_id = query
             .pointer("/message/message_thread_id")
             .and_then(Value::as_i64);
@@ -819,7 +999,7 @@ pub async fn handle_callback(
             account,
             api,
             &cb_id,
-            &data,
+            token,
             chat_id,
             thread_id,
         )
@@ -850,6 +1030,105 @@ pub async fn handle_callback(
         return Ok(());
     }
 
+    // Bot settings hub and its action callbacks.
+    if data == "menu:home" {
+        let html = account.sanitize_html(hub_html(account));
+        let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+    if data == "menu:lang" {
+        let html = language_panel_html();
+        let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+    if data == "menu:prefix" {
+        let html = prefix_panel_html(account);
+        let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+    if data == "menu:backup" {
+        let html = backup_panel_html(account);
+        let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+    if data == "menu:help" {
+        let scope = chat_id.unwrap_or(account.id);
+        let html = render_home(account, scope, 0, HelpFilter::default());
+        let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+    if data == "menu:close" {
+        let _ = edit_panel(
+            api,
+            inline_message_id.as_deref(),
+            chat_id,
+            message_id,
+            "<p>Меню закрыто. Напишите /start боту, чтобы открыть настройки снова.</p>",
+        )
+        .await;
+        api.answer_callback(&cb_id, "", false).await;
+        return Ok(());
+    }
+    if let Some(code) = data.strip_prefix("set:lang:") {
+        let code = match code {
+            "ru" | "en" | "uk" => code.to_string(),
+            _ => account.lang().code().to_string(),
+        };
+        if let Ok(mut store) = account.store.lock() {
+            let _ = store.set("settings.lang", &code);
+            let _ = store.save();
+        }
+        let html = account.sanitize_html(hub_html(account));
+        let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+        api.answer_callback(&cb_id, "Язык сохранён", false).await;
+        return Ok(());
+    }
+    if let Some(hours_raw) = data.strip_prefix("set:backup:") {
+        let hours = hours_raw.parse::<u64>().unwrap_or(24).min(199);
+        if let Ok(mut store) = account.store.lock() {
+            let _ = store.set("backup.period_hours", &hours);
+            if hours > 0 {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let _ = store.set("backup.last_ts", &now);
+            }
+            let _ = store.save();
+        }
+        let html = account.sanitize_html(hub_html(account));
+        let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+        api.answer_callback(&cb_id, "Сохранено", false).await;
+        return Ok(());
+    }
+    if let Some(prefix_raw) = data.strip_prefix("set:prefix:") {
+        if prefix_raw == "custom" {
+            let target_chat = chat_id.unwrap_or(account.id);
+            account.set_pending_input(target_chat, json!({"kind": "bot_prefix"}));
+            let html = "<p>Отправьте новый префикс одним сообщением (один символ, например <code>.</code>).</p>";
+            let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, html).await;
+            api.answer_callback(&cb_id, "", false).await;
+            return Ok(());
+        }
+        let candidate = prefix_raw.to_string();
+        if !candidate.is_empty() && !candidate.contains(char::is_whitespace) {
+            if let Ok(mut store) = account.store.lock() {
+                let _ = store.set("settings.prefix", &candidate);
+                store.remove("settings.prefixes");
+                let _ = store.save();
+            }
+        }
+        let html = account.sanitize_html(hub_html(account));
+        let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
+        api.answer_callback(&cb_id, "Префикс сохранён", false).await;
+        return Ok(());
+    }
+
     // First-run onboarding (`onb:...`).
     if data.starts_with("onb:") {
         if data == "onb:step:lang" {
@@ -859,7 +1138,7 @@ pub async fn handle_callback(
                 + "\n"
                 + &rich_button_row(&[("Українська".to_string(), "onb:lang:uk".to_string())]);
             let html = format!(
-                "<h1> Выберите язык</h1>\n<p>Язык можно будет сменить позже командой <code>.setlang</code>.</p>\n{rows}"
+                "<h1>Выберите язык</h1>\n<p>Язык можно будет сменить позже командой <code>.setlang</code>.</p>\n{rows}"
             );
             let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
             api.answer_callback(&cb_id, "", false).await;
@@ -879,7 +1158,7 @@ pub async fn handle_callback(
                 + "\n"
                 + &rich_button_row(&[("Отключить".to_string(), "onb:backup:0".to_string())]);
             let html = format!(
-                "<h1> Частота резервных копий</h1>\n<p>Бэкапы будут отправляться в топик «Backups» служебного форума. Периодичность можно изменить позже командой <code>.set_backup_period</code>.</p>\n{rows}"
+                "<h1>Частота резервных копий</h1>\n<p>Бэкапы будут отправляться в топик «Backups» служебного форума. Периодичность можно изменить позже командой <code>.set_backup_period</code>.</p>\n{rows}"
             );
             let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &html).await;
             api.answer_callback(&cb_id, "", false).await;
@@ -900,13 +1179,15 @@ pub async fn handle_callback(
                 let _ = store.save();
             }
             let _ = crate::forums::backups_topic(account).await;
-            let text = if hours == 0 {
-                "<h1> Готово</h1>\n<p>Автоматические бэкапы отключены. Юзербот настроен и готов к работе.</p>".to_string()
+            let details = if hours == 0 {
+                "Автоматические бэкапы отключены. Юзербот настроен и готов к работе."
             } else {
-                format!(
-                    "<h1> Готово</h1>\n<p>Бэкапы будут создаваться каждые {hours} ч. Юзербот настроен и готов к работе.</p>"
-                )
+                "Бэкапы будут создаваться автоматически. Юзербот настроен и готов к работе."
             };
+            let text = format!(
+                "<h1>Готово</h1>\n<p>{details}</p>\n{}",
+                rich_button_row(&[("Настройки".to_string(), "menu:home".to_string())])
+            );
             let _ = edit_panel(api, inline_message_id.as_deref(), chat_id, message_id, &text).await;
             api.answer_callback(&cb_id, "", false).await;
             return Ok(());
@@ -1089,6 +1370,11 @@ pub async fn handle_callback(
                 api.answer_callback(&cb_id, "", false).await;
                 return Ok(());
             };
+            if !entry.is_heroku() {
+                api.answer_callback(&cb_id, "Основные модули нельзя выключать", true)
+                    .await;
+                return Ok(());
+            }
             let disabled = toggle_module_disabled(account, &entry)?;
             let toast = t(
                 lang,
@@ -1208,6 +1494,81 @@ fn commands_block_html(items: &[(String, String)]) -> String {
     }
     html.push_str("</ul>");
     html
+}
+
+fn modules_with_command(account: &AccountRuntime, query: &str) -> Vec<ModEntry> {
+    let entries = collect_modules(account);
+    let mut out: Vec<ModEntry> = Vec::new();
+    if let Some(command) = account.registry.find(query) {
+        let key = format!("n:{}", command.module.name());
+        if let Some(entry) = entries.iter().find(|entry| entry.key == key) {
+            out.push(entry.clone());
+        }
+    }
+    for module in heroku_mods::scan(account) {
+        let matches = module.commands.iter().any(|command| {
+            let name = command.name.to_lowercase();
+            name == query
+                || strip_cmd_suffix(&name).eq_ignore_ascii_case(query)
+                || command.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(query))
+        });
+        if !matches {
+            continue;
+        }
+        let key = format!("py:{}", module.stem);
+        if let Some(entry) = entries.iter().find(|entry| entry.key == key) {
+            if !out.iter().any(|existing| existing.key == entry.key) {
+                out.push(entry.clone());
+            }
+        }
+    }
+    out
+}
+
+fn render_module_native(account: &AccountRuntime, entry: &ModEntry) -> Page {
+    let lang = account.lang();
+    let theme = account.theme();
+    let prefix = account.prefix();
+    let main_prefix = prefix.chars().next().unwrap_or('.');
+    let description = if entry.description.trim().is_empty() {
+        t(lang, "help.ui_no_description")
+    } else {
+        entry.description.clone()
+    };
+    let commands: Vec<(String, String)> = entry.commands.clone();
+    let mut page = Page::new()
+        .h2(format!("{} {} — {}", theme.icons.module, entry.name, description))
+        .p(description);
+    if commands.is_empty() {
+        page = page.p(t(lang, "help.no_commands"));
+    } else {
+        let items: Vec<(String, String)> = commands
+            .into_iter()
+            .map(|(command, desc)| {
+                let name = command.strip_prefix(&prefix).unwrap_or(command.as_str());
+                (format!("{main_prefix}{}", strip_cmd_suffix(name)), desc)
+            })
+            .collect();
+        page = page
+            .p(t(lang, "help.module_commands"))
+            .html(commands_block_html(&items));
+    }
+    let status_text = if entry.disabled {
+        t(lang, "common.disabled")
+    } else {
+        t(lang, "common.enabled")
+    };
+    page = page.html(format!(
+        "<blockquote>{}: {}</blockquote>",
+        esc(&t(lang, "help.ui_status")),
+        esc(&status_text)
+    ));
+    if let Some(developer) = entry.heroku.as_ref().and_then(|module| module.developer.as_ref()) {
+        let developer = esc(developer.trim());
+        let line = fill(&hk(lang, "help", "developer"), &[&developer]);
+        page = page.html(format!("<blockquote>{line}</blockquote>"));
+    }
+    page
 }
 
 impl HelpModule {
@@ -1483,100 +1844,74 @@ impl HelpModule {
                 return ctx.reply_page(page).await;
             }
 
-            // Loaded (Python) module commands are not in the built-in registry, so look them up
-            // in every loaded module before reporting "not found".
-            if let Some((module, command)) = heroku_mods::scan(&ctx.account).into_iter().find_map(|module| {
-                module
-                    .commands
-                    .iter()
-                    .find(|command| {
-                        let name = command.name.to_lowercase();
-                        name == query
-                            || strip_cmd_suffix(&name).eq_ignore_ascii_case(&query)
-                            || command.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(&query))
-                    })
-                    .cloned()
-                    .map(|command| (module, command))
-            }) {
-                let description = if command.description.trim().is_empty() {
-                    t(lang, "help.ui_no_description")
-                } else {
-                    command.description.clone()
-                };
-                let rows = vec![vec![t(lang, "help.module"), module.name.clone()]];
-                let mut page = Page::new()
-                    .h2(format!("{} {}", theme.icons.command, description))
-                    .p(description.clone())
-                    .table(vec![t(lang, "help.field"), t(lang, "help.value")], rows)
-                    .html(format!(
-                        "<p><code>{main_prefix}{}</code></p>",
-                        esc(&command.name)
-                    ));
-                let items: Vec<(String, String)> = module
-                    .commands
-                    .iter()
-                    .filter(|other| other.name != command.name)
-                    .map(|other| {
-                        (
-                            format!("{main_prefix}{}", other.name),
-                            other.description.clone(),
-                        )
-                    })
-                    .collect();
-                if !items.is_empty() {
-                    page = page.details(
-                        format!("{} {}", theme.icons.module, module.name),
-                        false,
-                        vec![Block::Html(commands_block_html(&items))],
-                    );
-                }
-                return ctx.reply_page(page).await;
-            }
-
-            let Some(command) = ctx.registry.find(&query) else {
+            // `.help <command>` opens the module card that owns the command. If several
+            // modules provide such a command, offer rich buttons to choose the module.
+            let owners = modules_with_command(&ctx.account, &query);
+            if owners.is_empty() {
                 let page = Page::new()
                     .h2(format!("{} {}", theme.icons.warn, t(lang, "help.not_found_title")))
                     .p(tf(lang, "help.not_found", &[("name", &query)]));
                 return ctx.reply_page(page).await;
-            };
-
-            let rows = vec![
-                vec![t(lang, "help.module"), command.module.name().to_string()],
-                vec![
-                    t(lang, "help.permission"),
-                    t(lang, &format!("perm.{}", command.def.permission.label())),
-                ],
-            ];
-            let details_html = format!(
-                "<p><code>{main_prefix}{}</code></p>",
-                esc(command.def.name)
-            );
-
-            let mut page = Page::new()
-                .h2(format!("{} {}", theme.icons.command, t(lang, command.def.description_key)))
-                .p(t(lang, command.def.description_key))
-                .table(vec![t(lang, "help.field"), t(lang, "help.value")], rows)
-                .html(details_html);
-
-            let module_commands = ctx.registry.commands_of(command.module.name());
-            if module_commands.len() > 1 {
-                let items: Vec<(String, String)> = module_commands
-                    .into_iter()
-                    .filter(|other| other.def.name != command.def.name)
-                    .map(|other| {
+            }
+            if owners.len() == 1 {
+                let entry = &owners[0];
+                if ctx.account.bot_api().is_some()
+                    && open_module_panel(&ctx.account, ctx.peer, ctx.chat_id, &entry.key, filter)
+                        .await
+                        .is_ok()
+                {
+                    if ctx.message_id > 0 {
+                        let _ = ctx.account.tg.delete_message(ctx.peer, ctx.message_id).await;
+                    }
+                    return Ok(());
+                }
+                let page = render_module_native(&ctx.account, entry);
+                return ctx.reply_page(page).await;
+            }
+            if ctx.account.bot_api().is_some() {
+                let buttons: Vec<(String, String)> = owners
+                    .iter()
+                    .map(|entry| {
                         (
-                            format!("{main_prefix}{}", other.def.name),
-                            t(lang, other.def.description_key),
+                            entry.name.clone(),
+                            format!("h:m:{}:0{}:{}", ctx.chat_id, filter.suffix(), entry.key),
                         )
                     })
                     .collect();
-                if !items.is_empty() {
-                    page = page.details(
-                        format!("{} {}", theme.icons.module, command.module.name()),
-                        false,
-                        vec![Block::Html(commands_block_html(&items))],
-                    );
+                let rows = rich_button_row(&buttons);
+                let html = format!(
+                    "<h1>Команда <code>{main_prefix}{}</code></h1>\n<p>Эта команда есть в нескольких модулях. Выберите модуль:</p>\n{rows}",
+                    esc(&query)
+                );
+                if crate::inline_panel::send_article(
+                    &ctx.account,
+                    ctx.peer,
+                    ctx.chat_id,
+                    &format!("Команда {main_prefix}{}", query),
+                    "Выберите модуль",
+                    html,
+                )
+                .await
+                .is_ok()
+                {
+                    if ctx.message_id > 0 {
+                        let _ = ctx.account.tg.delete_message(ctx.peer, ctx.message_id).await;
+                    }
+                    return Ok(());
                 }
+            }
+            let mut page = Page::new()
+                .h2(format!("{} {}", theme.icons.command, t(lang, "help.title")))
+                .p(format!(
+                    "Команда <code>{main_prefix}{}</code> есть в нескольких модулях:",
+                    esc(&query)
+                ));
+            for entry in &owners {
+                page = page.html(format!(
+                    "<p><code>{}</code> — {}</p>",
+                    esc(&entry.name),
+                    esc(&entry.description)
+                ));
             }
             return ctx.reply_page(page).await;
         }

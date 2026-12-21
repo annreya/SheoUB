@@ -510,6 +510,9 @@ impl AccountRuntime {
     }
 
     pub fn is_module_disabled(&self, name: &str) -> bool {
+        if self.registry.module_by_name(name).is_some() {
+            return false;
+        }
         let disabled: Vec<String> = self
             .store
             .lock()

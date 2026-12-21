@@ -98,7 +98,7 @@ fn split_error_message(message: &str) -> (String, String) {
     (cleaned.to_string(), cleaned.to_string())
 }
 
-fn error_log_html(entry: &log_buffer::LogEntry) -> (String, String, String) {
+fn error_log_html(entry: &log_buffer::LogEntry) -> (String, String) {
     let target = entry.target.as_str();
     let function = target.rsplit("::").next().unwrap_or(target);
     let file = entry.file.replace('\\', "/");
@@ -111,20 +111,19 @@ fn error_log_html(entry: &log_buffer::LogEntry) -> (String, String, String) {
     };
     let (message_text, error_text) = split_error_message(&entry.message);
     let token = format!("{:032x}", rand::random::<u128>());
+    let buttons = crate::botapi::rich_button_row(&[(
+        "Full traceback".to_string(),
+        format!("log:{token}"),
+    )]);
     let html = format!(
-        "<b>🎯 Source:</b> <code>{}</code> in <code>{}</code>\n<b>❓ Error:</b> <pre><code class=\"language-python\">{}</code></pre>\n💭 <b>Message:</b> <code>{}</code>",
+        "<blockquote expandable><b>Source:</b> <code>{}</code> in <code>{}</code>\n<b>Error:</b>\n<pre><code class=\"language-python\">{}</code></pre>\n<b>Message:</b> <code>{}</code></blockquote>\n{}",
         escape_html(&source),
         escape_html(function),
         escape_html(&error_text),
         escape_html(&message_text),
+        buttons,
     );
-    let markup = serde_json::json!({
-        "inline_keyboard": [[{
-            "text": "🪐 Full traceback",
-            "callback_data": token,
-        }]]
-    });
-    (html, token, markup.to_string())
+    (html, token)
 }
 
 async fn send_log_entries(
@@ -156,16 +155,15 @@ async fn send_log_entries(
                 send_code_chunks(account, peer, reply_to, &bot_ctx, &pending).await?;
                 pending.clear();
             }
-            let (html, token, markup) = error_log_html(entry);
+            let (html, token) = error_log_html(entry);
             if let Ok(mut store) = account.store.lock() {
                 let _ = store.set(&format!("logs.traceback.{token}"), &entry.message);
                 let _ = store.save();
             }
-            let markup_value: serde_json::Value = serde_json::from_str(&markup).unwrap_or(serde_json::Value::Null);
             let mut sent = false;
             if let Some((api, chat_id, tid)) = &bot_ctx {
                 match api
-                    .send_topic_message_raw(*chat_id, Some(*tid), &html, Some(markup_value))
+                    .send_rich_message_topic_raw(*chat_id, Some(*tid), &html)
                     .await
                 {
                     Ok(_) => sent = true,
@@ -203,19 +201,23 @@ async fn send_code_chunks(
         .map(|chunk| chunk.iter().collect::<String>())
         .collect();
     for chunk in chunks {
-        let html = format!("<code>{}</code>", escape_html(&chunk));
+        let html = format!(
+            "<blockquote expandable><pre>{}</pre></blockquote>",
+            escape_html(&chunk)
+        );
         if let Some((api, chat_id, tid)) = bot_ctx {
             if api
-                .send_topic_message_raw(*chat_id, Some(*tid), &html, None)
+                .send_rich_message_topic_raw(*chat_id, Some(*tid), &html)
                 .await
                 .is_ok()
             {
                 continue;
             }
         }
+        let fallback = format!("<pre>{}</pre>", escape_html(&chunk));
         account
             .tg
-            .send_html(peer, account.sanitize_html(html), reply_to, true)
+            .send_html(peer, account.sanitize_html(fallback), reply_to, true)
             .await?;
     }
     Ok(())
@@ -240,11 +242,11 @@ pub async fn handle_traceback_callback(
     };
     if let Some(chat_id) = chat_id {
         let html = format!(
-            "<pre><code class=\"language-python\">{}</code></pre>",
+            "<blockquote expandable><pre><code class=\"language-python\">{}</code></pre></blockquote>",
             escape_html(&text)
         );
         let _ = api
-            .send_topic_message_raw(chat_id, thread_id, &html, None)
+            .send_rich_message_topic_raw(chat_id, thread_id, &html)
             .await;
         api.answer_callback(cb_id, "", false).await;
     } else {

@@ -287,6 +287,11 @@ fn save_token(account: &Arc<AccountRuntime>, token: &str, full_text: &str) {
                 "inline bot created: {}",
                 username.map(|u| format!("@{u}")).unwrap_or_else(|| "username unknown".to_string())
             );
+            let account = Arc::clone(account);
+            tokio::spawn(async move {
+                crate::inline_ui::start(Arc::clone(&account)).await;
+                crate::builtin::help::start_onboarding(&account).await;
+            });
         }
         Err(err) => warn!("inline bot auto-create: cannot save config: {err}"),
     }

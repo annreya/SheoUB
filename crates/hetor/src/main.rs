@@ -1183,6 +1183,16 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
+        ".backupall",
+        "Резервная копия базы и модулей отправлена в топик «Backups»",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
         ".cfg settings allow_nonstandart_prefixes false",
         "сохранен",
     )
@@ -1399,7 +1409,7 @@ async fn cmd_selftest(
             ),
         }
     }
-    // Built-in modules can be disabled and enabled again.
+    // Core (built-in) modules are protected: they can't be disabled.
     run_command_step(
         &account,
         peer,
@@ -1407,53 +1417,7 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".togglemod test",
-        "отключён",
-    )
-    .await;
-    {
-        drain_observed(&mut rx);
-        let started = Instant::now();
-        match account.tg.send_text(peer, ".ping".to_string(), None, false).await {
-            Ok(sent) => {
-                to_delete.push(sent.id());
-                let replied = tokio::time::timeout(Duration::from_millis(2500), async {
-                    loop {
-                        match rx.recv().await {
-                            Some(message) if message.text.contains("𝙿𝚒𝚗𝚐") => return true,
-                            Some(_) => continue,
-                            None => return false,
-                        }
-                    }
-                })
-                .await
-                .unwrap_or(false);
-                report.add(
-                    ".togglemod test — .ping молчит",
-                    !replied,
-                    started.elapsed().as_millis(),
-                    if replied {
-                        "отключённый модуль всё равно ответил".to_string()
-                    } else {
-                        "отключённый модуль не реагирует".to_string()
-                    },
-                );
-            }
-            Err(err) => report.add(
-                ".togglemod test — .ping молчит",
-                false,
-                started.elapsed().as_millis(),
-                format!("ошибка отправки: {err}"),
-            ),
-        }
-    }
-    run_command_step(
-        &account,
-        peer,
-        &mut rx,
-        &mut to_delete,
-        &mut report,
-        ".togglemod test",
-        "включён",
+        "Основные модули нельзя выключать",
     )
     .await;
 

@@ -259,6 +259,70 @@ impl BotApi {
         Ok(result.get("message_id").and_then(Value::as_i64).unwrap_or(0))
     }
 
+    /// Sends a raw Rich HTML message into a forum topic (no emoji sanitizing).
+    pub async fn send_rich_message_topic_raw(
+        &self,
+        chat_id: i64,
+        thread_id: Option<i64>,
+        html: &str,
+    ) -> anyhow::Result<i64> {
+        let mut body = json!({
+            "chat_id": chat_id,
+            "rich_message": { "html": html },
+        });
+        if let Some(thread_id) = thread_id {
+            body["message_thread_id"] = json!(thread_id);
+        }
+        let result = self.call("sendRichMessage", body).await?;
+        Ok(result.get("message_id").and_then(Value::as_i64).unwrap_or(0))
+    }
+
+    /// Sends a Rich HTML message with an attached document into a forum topic.
+    pub async fn send_rich_document_topic_raw(
+        &self,
+        chat_id: i64,
+        thread_id: Option<i64>,
+        file_name: &str,
+        bytes: Vec<u8>,
+        mime: &str,
+        html: &str,
+        media_id: &str,
+    ) -> anyhow::Result<i64> {
+        let url = format!("https://api.telegram.org/bot{}/sendRichMessage", self.token);
+        let rich = json!({
+            "html": html,
+            "media": [{
+                "id": media_id,
+                "media": {
+                    "type": "document",
+                    "media": format!("attach://{media_id}"),
+                }
+            }]
+        });
+        let part = reqwest::multipart::Part::bytes(bytes)
+            .file_name(file_name.to_string())
+            .mime_str(mime)?;
+        let mut form = reqwest::multipart::Form::new()
+            .text("chat_id", chat_id.to_string())
+            .text("rich_message", rich.to_string())
+            .part(media_id.to_string(), part);
+        if let Some(thread_id) = thread_id {
+            form = form.text("message_thread_id", thread_id.to_string());
+        }
+        let response = self.http.post(&url).multipart(form).send().await?;
+        let value: Value = response.json().await?;
+        if value.get("ok").and_then(Value::as_bool) != Some(true) {
+            anyhow::bail!(
+                "Bot API sendRichMessage failed: {}",
+                value.get("description").and_then(Value::as_str).unwrap_or("unknown error")
+            );
+        }
+        Ok(value
+            .pointer("/result/message_id")
+            .and_then(Value::as_i64)
+            .unwrap_or(0))
+    }
+
     /// Enables inline mode for the bot (so its results can be sent into any chat by the userbot).
     pub async fn set_inline_mode(&self, placeholder: &str) -> anyhow::Result<()> {
         self.call(
