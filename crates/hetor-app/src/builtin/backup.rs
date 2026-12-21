@@ -1,4 +1,4 @@
-﻿//! Backups: full (`backupall`), store only (`backupdb`), plugins (`backupmods`),
+//! Backups: full (`backupall`), store only (`backupdb`), plugins (`backupmods`),
 //! restoring and periodic automatic backups (`set_backup_period`).
 //!
 //! Backups are never kept on the server: they are built in memory and sent as documents
@@ -50,7 +50,15 @@ impl BackupKind {
         match self {
             BackupKind::All => "hetor",
             BackupKind::Db => "hetor-db",
-            BackupKind::Mods => "hetor-mods",
+            BackupKind::Mods => "mods",
+        }
+    }
+
+    fn file_ext(self) -> &'static str {
+        match self {
+            BackupKind::All => "backup",
+            BackupKind::Db => "json",
+            BackupKind::Mods => "zip",
         }
     }
 
@@ -133,7 +141,11 @@ fn backup_filename(kind: BackupKind) -> String {
     let mut tm = time.split(':');
     let hour = tm.next().unwrap_or("00");
     let minute = tm.next().unwrap_or("00");
-    format!("{}-{day}-{month}-{year}-{hour}-{minute}.backup", kind.file_prefix())
+    format!(
+        "{}-{day}-{month}-{year}-{hour}-{minute}.{}",
+        kind.file_prefix(),
+        kind.file_ext()
+    )
 }
 
 fn backup_message_html(kind: BackupKind, prefix: &str) -> String {
@@ -386,115 +398,183 @@ pub fn build_db_backup(account: &AccountRuntime) -> anyhow::Result<(Vec<u8>, usi
     Ok((bytes, count))
 }
 
-/// Serializes config + store into a full backup.
-pub fn build_all_backup(account: &AccountRuntime) -> anyhow::Result<(Vec<u8>, usize)> {
-    let snapshot = store_snapshot(account)?;
-    let count = snapshot.len();
-    let config_snapshot = account
-        .config
-        .read()
-        .ok()
-        .and_then(|cfg| serde_json::to_value(&*cfg).ok())
-        .unwrap_or_default();
-    let mut mod_files = serde_json::Map::new();
-    let mut mod_count = 0usize;
-    let mod_root = crate::heroku_mods::modules_dir(&account.paths.root);
-    collect_files(&mod_root, &mod_root, &mut mod_files, &mut mod_count)?;
-    let payload = json!({
-        "format": 1,
-        "plugin": "hetor-backup",
-        "version": env!("CARGO_PKG_VERSION"),
-        "created_at": now_secs(),
-        "account_id": account.id,
-        "config": config_snapshot,
-        "store": snapshot,
-        "modules": {
-            "format": "hetor-mods-1",
-            "files": Value::Object(mod_files),
-        },
-    });
-    Ok((serde_json::to_vec_pretty(&payload)?, count + mod_count))
+const DB_FILE: &str = "db.json";
+const MODS_ZIP_FILE: &str = "mods.zip";
+const DB_MODS_FILE: &str = "db_mods.json";
+
+fn write_zip(entries: Vec<(String, Vec<u8>)>) -> anyhow::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, data) in entries {
+        writer.start_file(name, options)?;
+        writer.write_all(&data)?;
+    }
+    let cursor = writer.finish()?;
+    Ok(cursor.into_inner())
 }
 
-/// Serializes plugin files (base64 file map) into a modules backup.
-pub fn build_mods_backup(account: &AccountRuntime) -> anyhow::Result<(Vec<u8>, usize)> {
-    let root = crate::heroku_mods::modules_dir(&account.paths.root);
-    let mut files = serde_json::Map::new();
-    let mut count = 0usize;
-    collect_files(&root, &root, &mut files, &mut count)?;
-    let payload = json!({
-        "format": "hetor-mods-1",
-        "created_at": now_secs(),
-        "files": Value::Object(files),
-    });
-    Ok((serde_json::to_vec(&payload)?, count))
+/// Collects module `.py` files as `<name>_<owner id>.py` entries (flattened).
+fn collect_module_files(root: &Path, owner_id: i64) -> BTreeMap<String, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    collect_module_dir(root, &mut found);
+    let mut files = BTreeMap::new();
+    for (stem, bytes) in found {
+        let base = module_target_name(&format!("{stem}.py"));
+        let base = base[..base.len() - 3].to_string();
+        files.insert(format!("{base}_{owner_id}.py"), bytes);
+    }
+    files
 }
 
-fn collect_files(
-    root: &Path,
-    dir: &Path,
-    files: &mut serde_json::Map<String, Value>,
-    count: &mut usize,
-) -> anyhow::Result<()> {
+fn collect_module_dir(dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(());
+        return;
     };
+    let mut dirs = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_files(root, &path, files, count)?;
+            dirs.push(path);
             continue;
         }
-        let Ok(rel) = path.strip_prefix(root) else {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.to_ascii_lowercase().ends_with(".py") {
             continue;
-        };
+        }
+        let stem = name[..name.len() - 3].to_string();
+        if stem.is_empty() || files.contains_key(&stem) {
+            continue;
+        }
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        files.insert(
-            rel,
-            Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)),
-        );
-        *count += 1;
+        files.insert(stem, bytes);
     }
-    Ok(())
+    for sub in dirs {
+        collect_module_dir(&sub, files);
+    }
 }
 
-/// Restores the store from raw db backup bytes or from the `store` field of a full backup.
-pub fn restore_store_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Result<usize> {
-    let value: Value = serde_json::from_slice(raw)?;
-    let map_value = match value.get("store") {
-        Some(store) if store.is_object() => store.clone(),
-        _ => value,
-    };
-    let map: BTreeMap<String, Value> = serde_json::from_value(map_value)?;
-    let count = map.len();
-    let mut store = account
-        .store
-        .lock()
-        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-    store.replace_all(map);
-    store.save()?;
-    Ok(count)
+fn build_mods_archive(
+    root: &Path,
+    owner_id: i64,
+    sources: &BTreeMap<String, String>,
+) -> anyhow::Result<(Vec<u8>, usize)> {
+    let files = collect_module_files(root, owner_id);
+    let count = files.len();
+    let mut entries: Vec<(String, Vec<u8>)> = files.into_iter().collect();
+    entries.push((DB_MODS_FILE.to_string(), serde_json::to_vec_pretty(sources)?));
+    let bytes = write_zip(entries)?;
+    Ok((bytes, count))
 }
 
-/// Restores plugin files from raw modules backup bytes.
-pub fn restore_mods_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Result<usize> {
-    let value: Value = serde_json::from_slice(raw)?;
-    let files_value = if value.get("format").and_then(Value::as_str) == Some("hetor-mods-1") {
-        value.get("files").cloned().unwrap_or_else(|| json!({}))
-    } else if let Some(modules) = value.get("modules").and_then(Value::as_object) {
-        modules.get("files").cloned().unwrap_or_else(|| json!({}))
-    } else {
-        anyhow::bail!("this is not a modules backup");
-    };
-    let files = files_value
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+/// Builds `mods.zip`: module files plus `db_mods.json` with their sources.
+pub fn build_mods_backup(account: &AccountRuntime) -> anyhow::Result<(Vec<u8>, usize)> {
     let root = crate::heroku_mods::modules_dir(&account.paths.root);
-    std::fs::create_dir_all(&root)?;
+    let sources = crate::builtin::loader::module_sources(account);
+    build_mods_archive(&root, account.id, &sources)
+}
+
+fn build_all_archive(
+    root: &Path,
+    owner_id: i64,
+    sources: &BTreeMap<String, String>,
+    snapshot: &BTreeMap<String, Value>,
+) -> anyhow::Result<(Vec<u8>, usize)> {
+    let store_count = snapshot.len();
+    let db_bytes = serde_json::to_vec_pretty(snapshot)?;
+    let (mods_bytes, mod_count) = build_mods_archive(root, owner_id, sources)?;
+    let bytes = write_zip(vec![
+        (DB_FILE.to_string(), db_bytes),
+        (MODS_ZIP_FILE.to_string(), mods_bytes),
+    ])?;
+    Ok((bytes, store_count + mod_count))
+}
+
+/// Builds the full backup archive: `db.json` plus nested `mods.zip`.
+pub fn build_all_backup(account: &AccountRuntime) -> anyhow::Result<(Vec<u8>, usize)> {
+    let snapshot = store_snapshot(account)?;
+    let root = crate::heroku_mods::modules_dir(&account.paths.root);
+    let sources = crate::builtin::loader::module_sources(account);
+    build_all_archive(&root, account.id, &sources, &snapshot)
+}
+
+fn is_zip(raw: &[u8]) -> bool {
+    raw.starts_with(b"PK\x03\x04") || raw.starts_with(b"PK\x05\x06")
+}
+
+fn zip_entries(raw: &[u8]) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(raw))?;
+    let mut entries = BTreeMap::new();
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index)?;
+        if file.is_dir() {
+            continue;
+        }
+        let Some(path) = file.enclosed_name() else {
+            continue;
+        };
+        let name = path.to_string_lossy().replace('\\', "/");
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        entries.insert(name, data);
+    }
+    Ok(entries)
+}
+
+/// `Name_123456.py` -> `Name.py`: Heroku keeps module files with the owner id suffix.
+fn module_target_name(file_name: &str) -> String {
+    let lower = file_name.to_ascii_lowercase();
+    if !lower.ends_with(".py") {
+        return file_name.to_string();
+    }
+    let stem = &file_name[..file_name.len() - 3];
+    if let Some((base, suffix)) = stem.rsplit_once('_') {
+        if !base.is_empty()
+            && suffix.len() >= 5
+            && suffix.chars().all(|ch| ch.is_ascii_digit())
+        {
+            return format!("{base}.py");
+        }
+    }
+    file_name.to_string()
+}
+
+fn restore_modules_zip(
+    root: &Path,
+    raw: &[u8],
+) -> anyhow::Result<(usize, BTreeMap<String, String>)> {
+    let entries = zip_entries(raw)?;
+    std::fs::create_dir_all(root)?;
+    let mut count = 0usize;
+    let mut sources = BTreeMap::new();
+    for (name, data) in &entries {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if base.eq_ignore_ascii_case(DB_MODS_FILE) {
+            if let Ok(map) = serde_json::from_slice::<BTreeMap<String, String>>(data) {
+                sources.extend(map);
+            }
+            continue;
+        }
+        if !base.to_ascii_lowercase().ends_with(".py") {
+            continue;
+        }
+        let target = root.join(module_target_name(base));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        hetor_core::util::atomic_write(&target, data)?;
+        count += 1;
+    }
+    Ok((count, sources))
+}
+
+fn restore_legacy_mod_b64(root: &Path, files_value: &Value) -> anyhow::Result<usize> {
+    let files = files_value.as_object().cloned().unwrap_or_default();
+    std::fs::create_dir_all(root)?;
     let mut count = 0usize;
     for (rel, data) in files {
         let rel_path = Path::new(&rel);
@@ -522,10 +602,89 @@ pub fn restore_mods_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Resul
     Ok(count)
 }
 
-/// Restores a full backup: store first, then modules when present.
-pub fn restore_all_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Result<(usize, usize)> {
+fn restore_store_json(store: &std::sync::Mutex<hetor_core::Store>, raw: &[u8]) -> anyhow::Result<usize> {
     let value: Value = serde_json::from_slice(raw)?;
-    let store_count = restore_store_bytes(account, raw)?;
+    let map_value = match value.get("store") {
+        Some(store) if store.is_object() => store.clone(),
+        _ => value,
+    };
+    let map: BTreeMap<String, Value> = serde_json::from_value(map_value)?;
+    let count = map.len();
+    let mut store = store
+        .lock()
+        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+    store.replace_all(map);
+    store.save()?;
+    Ok(count)
+}
+
+/// Restores the store from a db backup, a full backup archive or a legacy full backup.
+pub fn restore_store_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Result<usize> {
+    if is_zip(raw) {
+        let entries = zip_entries(raw)?;
+        let Some(db) = entries.get(DB_FILE) else {
+            anyhow::bail!("в архиве нет db.json");
+        };
+        return restore_store_json(&account.store, db);
+    }
+    restore_store_json(&account.store, raw)
+}
+
+/// Restores module files from `mods.zip`, a legacy JSON modules backup or a module source map.
+pub fn restore_mods_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Result<usize> {
+    let root = crate::heroku_mods::modules_dir(&account.paths.root);
+    if is_zip(raw) {
+        let (count, sources) = restore_modules_zip(&root, raw)?;
+        crate::builtin::loader::merge_module_sources(account, sources);
+        return Ok(count);
+    }
+    let value: Value = serde_json::from_slice(raw)?;
+    if value.get("format").and_then(Value::as_str) == Some("hetor-mods-1") {
+        let files = value.get("files").cloned().unwrap_or_else(|| json!({}));
+        return restore_legacy_mod_b64(&root, &files);
+    }
+    if let Some(modules) = value.get("modules").and_then(Value::as_object) {
+        if let Some(files) = modules.get("files") {
+            return restore_legacy_mod_b64(&root, files);
+        }
+    }
+    if let Some(map) = value.as_object() {
+        if !map.is_empty() && map.values().all(Value::is_string) {
+            let sources: BTreeMap<String, String> = serde_json::from_value(value)?;
+            let count = sources.len();
+            crate::builtin::loader::merge_module_sources(account, sources);
+            return Ok(count);
+        }
+    }
+    anyhow::bail!("это не резервная копия модулей")
+}
+
+/// Restores a full backup: `db.json` first, then `mods.zip` when present.
+pub fn restore_all_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Result<(usize, usize)> {
+    let root = crate::heroku_mods::modules_dir(&account.paths.root);
+    if is_zip(raw) {
+        let entries = zip_entries(raw)?;
+        let Some(db) = entries.get(DB_FILE) else {
+            anyhow::bail!("в архиве нет db.json");
+        };
+        let store_count = restore_store_json(&account.store, db)?;
+        let mod_count = match entries.get(MODS_ZIP_FILE) {
+            Some(mods) => match restore_modules_zip(&root, mods) {
+                Ok((count, sources)) => {
+                    crate::builtin::loader::merge_module_sources(account, sources);
+                    count
+                }
+                Err(err) => {
+                    tracing::warn!("restoreall: mods.zip restore failed: {err:#}");
+                    0
+                }
+            },
+            None => 0,
+        };
+        return Ok((store_count, mod_count));
+    }
+    let value: Value = serde_json::from_slice(raw)?;
+    let store_count = restore_store_json(&account.store, raw)?;
     let mod_count = if value.get("modules").is_some() {
         restore_mods_bytes(account, raw).unwrap_or(0)
     } else {
@@ -639,4 +798,132 @@ pub fn spawn_periodic(account: Arc<AccountRuntime>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hetor-backup-test-{name}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn zip_roundtrip_keeps_entries() {
+        let raw = write_zip(vec![
+            ("db.json".to_string(), b"{\"a\":1}".to_vec()),
+            ("SheoMus_467181358.py".to_string(), b"print(1)\r\n".to_vec()),
+        ])
+        .unwrap();
+        assert!(is_zip(&raw));
+        let entries = zip_entries(&raw).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.get("db.json").unwrap(), b"{\"a\":1}");
+        assert_eq!(entries.get("SheoMus_467181358.py").unwrap(), b"print(1)\r\n");
+    }
+
+    #[test]
+    fn module_names_strip_owner_suffix_only() {
+        assert_eq!(module_target_name("SheoMus_467181358.py"), "SheoMus.py");
+        assert_eq!(module_target_name("RandomUserMod_7082737834.py"), "RandomUserMod.py");
+        assert_eq!(module_target_name("SheoMus.py"), "SheoMus.py");
+        assert_eq!(module_target_name("check_12.py"), "check_12.py");
+        assert_eq!(module_target_name("my_module_v2.py"), "my_module_v2.py");
+    }
+
+    #[test]
+    fn json_is_not_a_zip() {
+        assert!(!is_zip(br#"{"format":"hetor-backup"}"#));
+    }
+
+    #[test]
+    fn mods_backup_is_zip_and_restores() {
+        let root = temp_dir("mods");
+        let mods_dir = crate::heroku_mods::modules_dir(&root);
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        std::fs::write(mods_dir.join("SheoMus.py"), b"# sheomus\n").unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            "SheoMus".to_string(),
+            "https://example.com/SheoMus.py".to_string(),
+        );
+
+        let (bytes, count) = build_mods_archive(&mods_dir, 467181358, &sources).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(backup_filename(BackupKind::Mods).rsplit('.').next(), Some("zip"));
+        let entries = zip_entries(&bytes).unwrap();
+        let mut names: Vec<&str> = entries.keys().map(String::as_str).collect();
+        names.sort();
+        assert_eq!(names, vec!["SheoMus_467181358.py", "db_mods.json"]);
+        let db_mods: BTreeMap<String, String> =
+            serde_json::from_slice(entries.get("db_mods.json").unwrap()).unwrap();
+        assert_eq!(
+            db_mods.get("SheoMus").map(String::as_str),
+            Some("https://example.com/SheoMus.py")
+        );
+
+        std::fs::remove_file(mods_dir.join("SheoMus.py")).unwrap();
+        let (restored, restored_sources) = restore_modules_zip(&mods_dir, &bytes).unwrap();
+        assert_eq!(restored, 1);
+        assert_eq!(
+            std::fs::read(mods_dir.join("SheoMus.py")).unwrap(),
+            b"# sheomus\n"
+        );
+        assert!(!mods_dir.join("SheoMus_467181358.py").exists());
+        assert_eq!(
+            restored_sources.get("SheoMus").map(String::as_str),
+            Some("https://example.com/SheoMus.py")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn all_backup_is_zip_with_db_and_mods() {
+        let root = temp_dir("all");
+        let mods_dir = crate::heroku_mods::modules_dir(&root);
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        std::fs::write(mods_dir.join("Nick.py"), b"# nick\n").unwrap();
+        let mut snapshot = BTreeMap::new();
+        snapshot.insert("demo.key".to_string(), json!("value"));
+        let mut sources = BTreeMap::new();
+        sources.insert("Nick".to_string(), "https://example.com/Nick.py".to_string());
+
+        let (bytes, _) = build_all_archive(&mods_dir, 467181358, &sources, &snapshot).unwrap();
+        assert_eq!(backup_filename(BackupKind::All).rsplit('.').next(), Some("backup"));
+        let entries = zip_entries(&bytes).unwrap();
+        let mut names: Vec<&str> = entries.keys().map(String::as_str).collect();
+        names.sort();
+        assert_eq!(names, vec!["db.json", "mods.zip"]);
+        let db: Value = serde_json::from_slice(entries.get("db.json").unwrap()).unwrap();
+        assert_eq!(db.get("demo.key"), Some(&json!("value")));
+        let inner = zip_entries(entries.get("mods.zip").unwrap()).unwrap();
+        assert!(inner.contains_key("db_mods.json"));
+        assert!(inner.contains_key("Nick_467181358.py"));
+
+        let store = std::sync::Mutex::new(hetor_core::Store::load(root.join("store.json")));
+        let store_count = restore_store_json(&store, entries.get("db.json").unwrap()).unwrap();
+        assert_eq!(store_count, 1);
+        {
+            let store = store.lock().unwrap();
+            assert_eq!(store.get::<String>("demo.key").as_deref(), Some("value"));
+        }
+        std::fs::remove_file(mods_dir.join("Nick.py")).unwrap();
+        let (mod_count, restored_sources) =
+            restore_modules_zip(&mods_dir, entries.get("mods.zip").unwrap()).unwrap();
+        assert_eq!(mod_count, 1);
+        assert_eq!(
+            restored_sources.get("Nick").map(String::as_str),
+            Some("https://example.com/Nick.py")
+        );
+        assert_eq!(std::fs::read(mods_dir.join("Nick.py")).unwrap(), b"# nick\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

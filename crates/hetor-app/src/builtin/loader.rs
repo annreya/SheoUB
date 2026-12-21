@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -78,6 +79,41 @@ fn store_set<T: serde::Serialize>(account: &AccountRuntime, key: &str, value: &T
         store.save()?;
     }
     Ok(())
+}
+
+const SOURCES_KEY: &str = "loader.sources";
+
+/// Sources (name -> URL) of modules installed from links or repositories.
+pub(crate) fn module_sources(account: &AccountRuntime) -> BTreeMap<String, String> {
+    store_get(account, SOURCES_KEY).unwrap_or_default()
+}
+
+pub(crate) fn merge_module_sources(account: &AccountRuntime, extra: BTreeMap<String, String>) {
+    if extra.is_empty() {
+        return;
+    }
+    let mut sources = module_sources(account);
+    for (name, url) in extra {
+        if name.trim().is_empty() || url.trim().is_empty() {
+            continue;
+        }
+        sources.insert(name, url);
+    }
+    let _ = store_set(account, SOURCES_KEY, &sources);
+}
+
+pub(crate) fn record_module_source(account: &AccountRuntime, name: &str, url: &str) {
+    let mut extra = BTreeMap::new();
+    extra.insert(name.trim().to_string(), url.trim().to_string());
+    merge_module_sources(account, extra);
+}
+
+fn known_module_source(account: &AccountRuntime, name: &str) -> Option<String> {
+    let wanted = name.trim().trim_end_matches(".py").to_ascii_lowercase();
+    module_sources(account)
+        .into_iter()
+        .find(|(key, _)| key.to_ascii_lowercase() == wanted)
+        .map(|(_, url)| url)
 }
 
 pub(crate) fn modules_repo(account: &AccountRuntime) -> String {
@@ -231,7 +267,12 @@ fn module_file_name(input: &str) -> String {
     }
 }
 
-async fn install_downloaded(ctx: &CommandContext, source: &str, file_name: &str) -> anyhow::Result<()> {
+async fn install_downloaded(
+    ctx: &CommandContext,
+    source: &str,
+    file_name: &str,
+    url: &str,
+) -> anyhow::Result<()> {
     let lang = ctx.lang;
     let prefix = ctx.account.prefix();
     if let Err(error) = heroku_mods::compile_source(&ctx.account, source, file_name).await {
@@ -243,6 +284,7 @@ async fn install_downloaded(ctx: &CommandContext, source: &str, file_name: &str)
     }
     match install_module_source(&ctx.account, source, file_name).await {
         Ok((meta, installed)) => {
+            record_module_source(&ctx.account, &meta.name, url);
             let html = render_loaded_html(lang, &prefix, &meta, &installed);
             let title = format!("Модуль {} загружен", meta.name);
             let description = if meta.description.is_empty() {
@@ -263,12 +305,16 @@ pub(crate) async fn install_downloaded_silent(
     account: &AccountRuntime,
     source: &str,
     file_name: &str,
+    url: &str,
 ) -> Result<String, String> {
     heroku_mods::compile_source(account, source, file_name)
         .await
         .map_err(|error| error.to_string())?;
     match install_module_source(account, source, file_name).await {
-        Ok((meta, _)) => Ok(meta.name),
+        Ok((meta, _)) => {
+            record_module_source(account, &meta.name, url);
+            Ok(meta.name)
+        }
         Err(error) => Err(error),
     }
 }
@@ -503,6 +549,8 @@ impl LoaderModule {
             } else if arg.starts_with("github.com/") || arg.starts_with("gitlab.com/") {
                 let normalized = normalize_module_url(arg);
                 (normalized.clone(), module_file_name(&normalized))
+            } else if let Some(url) = known_module_source(&ctx.account, arg) {
+                (url, module_file_name(arg))
             } else {
                 match find_module_in_repos(&ctx.account, arg).await {
                     Some(url) => (url, module_file_name(arg)),
@@ -537,9 +585,9 @@ impl LoaderModule {
                 }
             };
             if single {
-                return install_downloaded(ctx, &source, &file_name).await;
+                return install_downloaded(ctx, &source, &file_name, &url).await;
             }
-            match install_downloaded_silent(&ctx.account, &source, &file_name).await {
+            match install_downloaded_silent(&ctx.account, &source, &file_name, &url).await {
                 Ok(name) => loaded.push(name),
                 Err(err) => {
                     tracing::warn!("dlmod: install failed for {file_name}: {err}");
@@ -1156,7 +1204,7 @@ pub(crate) async fn handle_callback(
         match fetch_repo_text(account, &url).await {
             Ok(source) => {
                 let file_name = module_file_name(module);
-                if let Err(err) = install_downloaded_silent(account, &source, &file_name).await {
+                if let Err(err) = install_downloaded_silent(account, &source, &file_name, &url).await {
                     tracing::warn!("dlmall: install failed for {file_name}: {err}");
                     failed.push(short);
                 }
