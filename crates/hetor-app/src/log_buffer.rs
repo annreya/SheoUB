@@ -60,11 +60,38 @@ pub fn level_weight(level: &str) -> u8 {
     }
 }
 
+fn is_noisy_target(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    [
+        "grammers",
+        "hyper",
+        "h2",
+        "reqwest",
+        "rustls",
+        "tokio",
+        "tower",
+        "trust_dns",
+        "mio",
+        "socket2",
+        "want",
+        "http",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
 pub fn push(level: Level, target: &str, file: &str, line: u32, message: String) {
+    let weight = level_weight(level.as_str());
+    if is_noisy_target(target) && weight < 30 {
+        return;
+    }
+    if weight < 20 && message.trim_start().starts_with("selftest") {
+        return;
+    }
     let entry = LogEntry {
         timestamp: SystemTime::now(),
         level: level.as_str().to_string(),
-        weight: level_weight(level.as_str()),
+        weight,
         target: target.to_string(),
         file: file.to_string(),
         line,

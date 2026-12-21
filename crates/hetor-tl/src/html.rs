@@ -96,9 +96,9 @@ fn decode_entity(entity: &str) -> String {
     }
 }
 
-fn push_entity(out: &mut Vec<tl::enums::MessageEntity>, kind: &Kind, start: usize, length: usize) {
+fn make_entity(kind: &Kind, start: usize, length: usize) -> Option<tl::enums::MessageEntity> {
     if length == 0 {
-        return;
+        return None;
     }
     let offset = start as i32;
     let length = length as i32;
@@ -134,12 +134,12 @@ fn push_entity(out: &mut Vec<tl::enums::MessageEntity>, kind: &Kind, start: usiz
         }
         .into(),
     };
-    out.push(entity);
+    Some(entity)
 }
 
 pub fn parse_html(input: &str) -> ParsedHtml {
     let mut text = String::with_capacity(input.len());
-    let mut entities = Vec::new();
+    let mut entities: Vec<(usize, usize, tl::enums::MessageEntity)> = Vec::new();
     let mut stack: Vec<OpenTag> = Vec::new();
     let mut chars = input.char_indices().peekable();
     let mut in_pre = false;
@@ -179,18 +179,20 @@ pub fn parse_html(input: &str) -> ParsedHtml {
             let self_closing = trimmed.ends_with('/') || matches!(name_part.as_str(), "br" | "hr" | "img");
             let tag = name_part.as_str();
             if is_close {
-                if matches!(tag, "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre" | "details" | "summary" | "footer" | "li" | "tr") {
-                    ensure_newline(&mut text);
-                }
                 if let Some(pos) = stack.iter().rposition(|open| open.tag == tag) {
                     let open = stack.remove(pos);
                     let end = utf16_len(&text);
-                    push_entity(&mut entities, &open.kind, open.start, end.saturating_sub(open.start));
+                    if let Some(entity) = make_entity(&open.kind, open.start, end.saturating_sub(open.start)) {
+                        entities.push((open.start, end, entity));
+                    }
                     if matches!(tag, "pre") {
                         in_pre = false;
                     }
                 } else if tag == "tg-emoji" {
                     // sanitized or unmatched custom emoji: nothing to close
+                }
+                if matches!(tag, "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre" | "details" | "summary" | "footer" | "li" | "tr") {
+                    ensure_newline(&mut text);
                 }
                 continue;
             }
@@ -283,6 +285,8 @@ pub fn parse_html(input: &str) -> ParsedHtml {
         }
         text.push(ch);
     }
+    entities.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let entities = entities.into_iter().map(|(_, _, entity)| entity).collect();
     ParsedHtml { text, entities }
 }
 
@@ -316,5 +320,23 @@ mod tests {
         assert!(parsed.entities.iter().any(|e| matches!(e, tl::enums::MessageEntity::CustomEmoji(x) if x.document_id == 123)));
         assert!(parsed.entities.iter().any(|e| matches!(e, tl::enums::MessageEntity::TextUrl(x) if x.url == "https://e.com")));
         assert!(parsed.entities.iter().any(|e| matches!(e, tl::enums::MessageEntity::Blockquote(x) if x.collapsed)));
+    }
+
+    #[test]
+    fn parses_two_separate_blockquotes() {
+        let parsed = parse_html(
+            "<blockquote><b>Ping</b> <code>1</code></blockquote><br><blockquote><b>Uptime</b> <code>2</code></blockquote>",
+        );
+        assert_eq!(parsed.text, "Ping 1\n\nUptime 2\n");
+        let quotes: Vec<(i32, i32)> = parsed
+            .entities
+            .iter()
+            .filter_map(|e| match e {
+                tl::enums::MessageEntity::Blockquote(q) => Some((q.offset, q.length)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(quotes, vec![(0, 6), (8, 8)]);
+        assert!(matches!(parsed.entities[0], tl::enums::MessageEntity::Blockquote(_)));
     }
 }
