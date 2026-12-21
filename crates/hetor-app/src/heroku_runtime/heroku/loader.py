@@ -1,5 +1,9 @@
 """Minimal Heroku loader compatibility layer for hetor's Python host."""
 
+import ast
+
+from . import validators
+
 
 class SelfUnload(Exception):
     pass
@@ -95,12 +99,36 @@ class CallableStrings(dict):
 
 
 class ConfigValue:
-    def __init__(self, key, default=None, doc=None, validator=None, *, description=None):
-        self.key = key
-        self.default = default
-        self.doc = doc or description
+    def __init__(
+        self,
+        key=None,
+        default=None,
+        doc=None,
+        validator=None,
+        *,
+        option=None,
+        description=None,
+        value=None,
+        on_change=None,
+        folder=None,
+        **kwargs,
+    ):
+        resolved = key
+        if resolved is None:
+            resolved = option
+        if resolved is None:
+            resolved = kwargs.get("name")
+        self.key = str(resolved) if resolved is not None else ""
+        self.option = self.key
+        self.default = default if value is None else value
+        self.value = self.default
+        self.doc = doc if doc is not None else description
         self.validator = validator
-        self.value = default
+        self.on_change = on_change
+        self.folder = folder
+
+    def __repr__(self):
+        return f"ConfigValue({self.key!r}, default={self.default!r})"
 
     def __get__(self, instance, owner=None):
         if instance is None:
@@ -111,41 +139,114 @@ class ConfigValue:
         instance.__dict__["_cfg_" + self.key] = value
 
 
+_MISSING = object()
+
+
 class ModuleConfig(dict):
     def __init__(self, *values, **kwargs):
         super().__init__()
         self._values = {}
         self._config = {}
         self._db = None
-        for value in values:
+        items = list(values)
+        if (
+            items
+            and not all(isinstance(item, ConfigValue) for item in items)
+            and not any(hasattr(item, "options") for item in items)
+            and len(items) % 3 == 0
+        ):
+            converted = []
+            for index in range(0, len(items), 3):
+                converted.append(
+                    ConfigValue(items[index], items[index + 1], items[index + 2])
+                )
+            items = converted
+        for value in items:
             if isinstance(value, ConfigValue):
-                self._values[value.key] = value
-                self._config[value.key] = value
-                super().__setitem__(value.key, value.default)
+                self._register(value)
+            elif hasattr(value, "options"):
+                for child in getattr(value, "options", []) or []:
+                    if isinstance(child, ConfigValue):
+                        self._register(child)
         for key, value in kwargs.items():
-            self._values[key] = ConfigValue(key, value)
-            self._config[key] = self._values[key]
-            super().__setitem__(key, value)
+            self._register(ConfigValue(key, value))
+
+    def _register(self, config_value):
+        if not config_value.key:
+            return
+        self._values[config_value.key] = config_value
+        self._config[config_value.key] = config_value
+        super().__setitem__(config_value.key, config_value.default)
+
+    def _coerce(self, key, value):
+        config_value = self._values.get(key)
+        validator = getattr(config_value, "validator", None) if config_value is not None else None
+        if isinstance(validator, type):
+            try:
+                validator = validator()
+            except Exception:
+                validator = None
+        parsed = value
+        if isinstance(parsed, str):
+            try:
+                parsed = ast.literal_eval(parsed)
+            except Exception:
+                parsed = value
+        if isinstance(parsed, (set, tuple)):
+            parsed = list(parsed)
+        if isinstance(parsed, list):
+            parsed = [item.strip() if isinstance(item, str) else item for item in parsed]
+        if validator is not None and parsed is not None:
+            parsed = validator.validate(parsed)
+        return parsed
 
     def bind(self, db):
         self._db = db
-        for key, value in list(self._values.items()):
-            stored = None
-            has = False
+        for key, config_value in list(self._values.items()):
+            stored = _MISSING
             if db is not None:
                 try:
-                    stored = db.get("config." + key, None)
-                    has = stored is not None
+                    stored = db.get("config." + str(key), _MISSING)
                 except Exception:
-                    has = False
-            if has:
-                super().__setitem__(key, stored)
-            else:
-                super().__setitem__(key, value.default)
+                    stored = _MISSING
+            value = config_value.default
+            if stored is not _MISSING and stored is not None:
+                try:
+                    value = self._coerce(key, stored)
+                except Exception:
+                    value = config_value.default
+            elif stored is None:
+                value = None
+            config_value.value = value
+            super().__setitem__(key, value)
 
     def getdef(self, key):
         value = self._values.get(key)
         return value.default if value is not None else None
+
+    def getdoc(self, key, message=None):
+        value = self._values.get(key)
+        doc = getattr(value, "doc", "") if value is not None else ""
+        if callable(doc):
+            try:
+                doc = doc(message) if message is not None else doc()
+            except Exception:
+                try:
+                    doc = doc()
+                except Exception:
+                    doc = ""
+        if isinstance(doc, dict):
+            return doc.get("ru") or doc.get("en") or next((v for v in doc.values() if isinstance(v, str) and v), "")
+        return "" if doc is None else str(doc)
+
+    def get_category(self, key):
+        return None
+
+    def grouped_options(self):
+        result = {}
+        for key in self._values:
+            result.setdefault(None, []).append(key)
+        return result
 
     def __getattr__(self, name):
         if name.startswith("_"):
@@ -163,10 +264,14 @@ class ModuleConfig(dict):
         self[name] = value
 
     def __setitem__(self, key, value):
-        super().__setitem__(key, value)
+        if key not in self._values:
+            raise KeyError(key)
+        converted = self._coerce(key, value)
+        self._values[key].value = converted
+        super().__setitem__(key, converted)
         if self._db is not None:
             try:
-                self._db.set("config." + str(key), value)
+                self._db.set("config." + str(key), converted)
             except Exception:
                 pass
 
@@ -349,27 +454,3 @@ def __getattr__(name):
         return decorator
 
     return noop
-
-
-class _Validator:
-    def __init__(self, *args, **kwargs):
-        self.args = args
-        self.kwargs = kwargs
-
-    def __call__(self, value):
-        return value
-
-    def validate(self, value):
-        return value
-
-
-class _Validators:
-    def __getattr__(self, name):
-        if name.startswith("__"):
-            raise AttributeError(name)
-        cls = type(name, (_Validator,), {})
-        setattr(self, name, cls)
-        return cls
-
-
-validators = _Validators()

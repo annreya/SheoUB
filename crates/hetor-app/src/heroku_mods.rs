@@ -30,6 +30,7 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ("heroku/loader.py", include_str!("heroku_runtime/heroku/loader.py")),
     ("heroku/utils.py", include_str!("heroku_runtime/heroku/utils.py")),
     ("heroku/types.py", include_str!("heroku_runtime/heroku/types.py")),
+    ("heroku/validators.py", include_str!("heroku_runtime/heroku/validators.py")),
     ("heroku/main.py", include_str!("heroku_runtime/heroku/main.py")),
     ("heroku/modules/__init__.py", include_str!("heroku_runtime/heroku/modules/__init__.py")),
     ("herokutl/__init__.py", include_str!("heroku_runtime/herokutl/__init__.py")),
@@ -862,6 +863,152 @@ pub async fn check_import(account: &AccountRuntime, module: &HModule) -> ImportC
         }
     }
     ImportCheck::Ok
+}
+
+fn module_db_map(account: &AccountRuntime, stem: &str) -> (serde_json::Map<String, Value>, String) {
+    let prefix = format!("hmod.{stem}.");
+    let mut map = serde_json::Map::new();
+    if let Ok(store) = account.store.lock() {
+        for key in store.keys_with_prefix(&prefix) {
+            if let Some(value) = store.get::<Value>(&key) {
+                map.insert(key[prefix.len()..].to_string(), value);
+            }
+        }
+    }
+    (map, prefix)
+}
+
+async fn run_host_once(
+    account: &AccountRuntime,
+    mut payload: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let Some(python) = find_python() else {
+        return Err("Python не найден".to_string());
+    };
+    let host = ensure_runtime(&account.paths.root).map_err(|err| err.to_string())?;
+    payload["account_id"] = json!(account.id);
+    let mut child = tokio::process::Command::new(python)
+        .env("GIT_PYTHON_REFRESH", "quiet")
+        .arg(&host)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(format!("{payload}\n").as_bytes()).await;
+        let _ = stdin.flush().await;
+    }
+    let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(err)) => return Err(err.to_string()),
+        Err(_) => return Err("модуль не ответил вовремя".to_string()),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut parsed: Option<Value> = None;
+    for line in stdout.lines().rev() {
+        if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
+            if value.is_object() {
+                parsed = Some(value);
+                break;
+            }
+        }
+    }
+    let Some(value) = parsed else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = truncate(stderr.trim(), 300);
+        return Err(if detail.is_empty() {
+            "Python-хост не вернул результат".to_string()
+        } else {
+            detail.to_string()
+        });
+    };
+    Ok(value)
+}
+
+/// Reads the config schema of an external module through the Python host.
+pub async fn module_config_info(
+    account: &AccountRuntime,
+    module: &HModule,
+) -> Result<Vec<Value>, String> {
+    let (db, _) = module_db_map(account, &module.stem);
+    let payload = json!({
+        "mode": "config_info",
+        "module_file": module.file.display().to_string(),
+        "class_name": module.class_name,
+        "db": db,
+        "lang": account.lang().code(),
+    });
+    let value = run_host_once(account, payload, Duration::from_secs(40)).await?;
+    if let Some(err) = value
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    {
+        return Err(err.to_string());
+    }
+    Ok(value
+        .get("config")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+pub struct ConfigSetOutcome {
+    pub value: Value,
+    pub error: Option<String>,
+    pub validation: bool,
+}
+
+/// Sets a config value of an external module (validation runs inside the Python host).
+pub async fn module_config_set(
+    account: &AccountRuntime,
+    module: &HModule,
+    key: &str,
+    value: &Value,
+) -> ConfigSetOutcome {
+    let (db, prefix) = module_db_map(account, &module.stem);
+    let payload = json!({
+        "mode": "config_set",
+        "module_file": module.file.display().to_string(),
+        "class_name": module.class_name,
+        "db": db,
+        "key": key,
+        "value": value,
+    });
+    match run_host_once(account, payload, Duration::from_secs(60)).await {
+        Ok(response) => {
+            let error = response
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string);
+            if error.is_none() {
+                if let Some(map) = response.get("db").and_then(Value::as_object) {
+                    if let Ok(mut store) = account.store.lock() {
+                        for (key, value) in map {
+                            let _ = store.set(&format!("{prefix}{key}"), value);
+                        }
+                        let _ = store.save();
+                    }
+                }
+            }
+            ConfigSetOutcome {
+                value: response.get("value").cloned().unwrap_or(Value::Null),
+                error,
+                validation: response
+                    .get("validation_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            }
+        }
+        Err(error) => ConfigSetOutcome {
+            value: Value::Null,
+            error: Some(error),
+            validation: false,
+        },
+    }
 }
 
 struct CallError {

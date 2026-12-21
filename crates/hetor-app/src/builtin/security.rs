@@ -75,7 +75,16 @@ impl Module for SecurityModule {
             CommandDef::new("inlinesec", "hk.heroku_security._cmd_doc_inlinesec")
                 .permission(Permission::Owner)
                 .usage("[on|off]"),
+            CommandDef::new("blacklistuser", "hk.settings._cmd_doc_blacklistuser")
+                .permission(Permission::Owner)
+                .usage("[ID|реплай]"),
+            CommandDef::new("unblacklistuser", "hk.settings._cmd_doc_unblacklistuser")
+                .permission(Permission::Owner)
+                .usage("[ID|реплай]"),
         ]
+        .into_iter()
+        .chain(crate::builtin::settings::SettingsModule.commands())
+        .collect()
     }
 
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
@@ -91,7 +100,13 @@ impl Module for SecurityModule {
             "tsecclr" => self.tsec_clr(ctx).await,
             "security" => self.overview(ctx).await,
             "querysec" | "inlinesec" => self.query_sec(ctx).await,
-            _ => Ok(()),
+            "blacklistuser" => self.blacklist_user(ctx, true).await,
+            "unblacklistuser" => self.blacklist_user(ctx, false).await,
+            _ => {
+                return crate::builtin::settings::SettingsModule
+                    .on_command(ctx)
+                    .await
+            }
         }
     }
 }
@@ -1294,6 +1309,102 @@ impl SecurityModule {
         let page = Page::new()
             .h2(format!("{} {}", theme.icons.ok, t(lang, "security.title")))
             .p(tf(lang, key, &[("id", &target.to_string())]));
+        ctx.reply_page(page).await
+    }
+
+    async fn blacklist_user(&self, ctx: &CommandContext, add: bool) -> anyhow::Result<()> {
+        let raw_opt = ctx.first_arg().map(str::to_string);
+        let target: i64 = if let Some(raw) = raw_opt {
+            match raw.trim().parse::<i64>() {
+                Ok(id) => id,
+                Err(_) => {
+                    return self
+                        .warn(
+                            ctx,
+                            "settings.target_not_found",
+                            &[("target", raw.trim())],
+                        )
+                        .await;
+                }
+            }
+        } else {
+            let mut resolved: Option<i64> = None;
+            if ctx.reply_to.is_some() {
+                if let Some(info) = ctx.reply_sender_info().await {
+                    resolved = Some(info.id);
+                } else if let Some(message) = ctx.reply_message().await {
+                    resolved = hetor_tl::sender_user_id(&message);
+                }
+            }
+            if resolved.is_none() && ctx.is_private && ctx.chat_id != ctx.account.id {
+                resolved = Some(ctx.chat_id);
+            }
+            let Some(id) = resolved else {
+                let key = if add {
+                    "settings.who_to_blacklist"
+                } else {
+                    "settings.who_to_unblacklist"
+                };
+                let lang = ctx.lang;
+                let theme = ctx.account.theme();
+                let page = Page::new()
+                    .h2(format!("{} {}", theme.icons.warn, t(lang, "security.title")))
+                    .p(t(lang, key));
+                return ctx.reply_page(page).await;
+            };
+            id
+        };
+        if target == 0 {
+            return self
+                .warn(ctx, "settings.target_not_found", &[("target", "0")])
+                .await;
+        }
+        if add && (target == ctx.account.id || ctx.account.owners_list().contains(&target)) {
+            return self.warn(ctx, "settings.owner_blacklist", &[]).await;
+        }
+        let changed = {
+            let mut store = ctx
+                .account
+                .store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+            let mut list: Vec<i64> = store.get("settings.blacklist_users").unwrap_or_default();
+            let changed = if add {
+                if list.contains(&target) {
+                    false
+                } else {
+                    list.push(target);
+                    true
+                }
+            } else if list.contains(&target) {
+                list.retain(|item| *item != target);
+                true
+            } else {
+                false
+            };
+            if changed {
+                store.set("settings.blacklist_users", &list)?;
+                store.save()?;
+            }
+            changed
+        };
+        let msg_key = match (add, changed) {
+            (true, true) => "settings.user_blacklisted",
+            (true, false) => "settings.user_already_blacklisted",
+            (false, true) => "settings.user_unblacklisted",
+            (false, false) => "settings.user_not_blacklisted",
+        };
+        let id_text = target.to_string();
+        let lang = ctx.lang;
+        let theme = ctx.account.theme();
+        let ok = changed || !add;
+        let page = Page::new()
+            .h2(format!(
+                "{} {}",
+                if ok { &theme.icons.ok } else { &theme.icons.warn },
+                t(lang, "security.title")
+            ))
+            .p(tf(lang, msg_key, &[("id", &id_text)]));
         ctx.reply_page(page).await
     }
 }

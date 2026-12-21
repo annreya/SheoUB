@@ -2,10 +2,8 @@
 //! prefixes, aliases, command/module toggles, blacklists, database cleanup, installation guide.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
 use hetor_core::util::{apply_template, escape_html, fill_placeholders, html_to_plain};
 use hetor_core::{Lang, Permission, t, tf};
 use hetor_ui::Page;
@@ -41,13 +39,6 @@ impl Module for SettingsModule {
                 .permission(Permission::Owner)
                 .usage("<алиас[,алиас…] | -c>"),
             CommandDef::new("aliases", "hk.settings._cmd_doc_aliases").permission(Permission::Owner),
-            CommandDef::new("loadaliases", "hk.settings._cmd_doc_loadaliases")
-                .aliases(&["la"])
-                .permission(Permission::Owner)
-                .usage("<файл.json>"),
-            CommandDef::new("aliasload", "hk.settings._cmd_doc_aliasload")
-                .aliases(&["al"])
-                .permission(Permission::Owner),
             CommandDef::new("togglecmd", "hk.settings._cmd_doc_togglecmd")
                 .aliases(&["togglecmdcmd"])
                 .permission(Permission::Owner)
@@ -64,12 +55,6 @@ impl Module for SettingsModule {
             CommandDef::new("unblacklist", "hk.settings._cmd_doc_unblacklist")
                 .permission(Permission::Owner)
                 .usage("[chat_id] [модуль]"),
-            CommandDef::new("blacklistuser", "hk.settings._cmd_doc_blacklistuser")
-                .permission(Permission::Owner)
-                .usage("[id|@username]"),
-            CommandDef::new("unblacklistuser", "hk.settings._cmd_doc_unblacklistuser")
-                .permission(Permission::Owner)
-                .usage("[id|@username]"),
             CommandDef::new("cleardb", "hk.settings._cmd_doc_cleardb").permission(Permission::Owner),
             CommandDef::new("installation", "hk.settings._cmd_doc_installation").permission(Permission::Owner),
         ]
@@ -82,15 +67,11 @@ impl Module for SettingsModule {
             "addalias" => self.add_alias(ctx).await,
             "delalias" => self.del_alias(ctx).await,
             "aliases" => self.list_aliases(ctx).await,
-            "loadaliases" => self.load_aliases(ctx).await,
-            "aliasload" => self.alias_load(ctx).await,
             "togglecmd" => self.toggle_cmd(ctx).await,
             "togglemod" => crate::builtin::loader::LoaderModule.toggle_plain(ctx).await,
             "clearmodule" => self.clear_module(ctx).await,
             "blacklist" => self.blacklist(ctx, true).await,
             "unblacklist" => self.blacklist(ctx, false).await,
-            "blacklistuser" => self.blacklist_user(ctx, true).await,
-            "unblacklistuser" => self.blacklist_user(ctx, false).await,
             "cleardb" => self.clear_db(ctx).await,
             "installation" => self.installation(ctx).await,
             _ => Ok(()),
@@ -204,11 +185,11 @@ impl SettingsModule {
                 prefixes.push(prefix.clone());
             }
         }
-        let mut target_name = ctx.account.user.full_name();
+        let mut target_name: Option<String> = None;
         let target_id = if let Some(raw) = explicit_target {
             match resolve_user_target(ctx, Some(&raw)).await {
                 Ok(user) => {
-                    target_name = user.display_name();
+                    target_name = Some(user.display_name());
                     user.id
                 }
                 Err(_) => {
@@ -222,13 +203,18 @@ impl SettingsModule {
         } else if ctx.reply_to.is_some() {
             match ctx.reply_sender_info().await {
                 Some(user) if user.id != ctx.account.id && user_has_access(ctx, user.id) => {
-                    target_name = user.display_name();
+                    target_name = Some(user.display_name());
                     user.id
                 }
                 _ => ctx.sender_id,
             }
         } else {
             ctx.sender_id
+        };
+        let target_name = match target_name {
+            Some(name) => name,
+            None if target_id == ctx.account.id => ctx.account.user.full_name(),
+            None => sender_name_for(ctx, target_id).await,
         };
         if target_id != ctx.account.id && !user_has_access(ctx, target_id) {
             return self
@@ -483,161 +469,6 @@ impl SettingsModule {
         ctx.account.answer_html(ctx, html, false).await
     }
 
-    async fn load_aliases(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let prefix = ctx.account.prefix();
-        let (raw, path_text): (String, String) = if let Some(raw_path) = ctx.first_arg() {
-            let path = PathBuf::from(raw_path);
-            match std::fs::read_to_string(&path) {
-                Ok(raw) => (raw, path.display().to_string()),
-                Err(err) => {
-                    return self
-                        .reply_tf(ctx, false, "settings.load_failed", &[("error", &err.to_string())])
-                        .await;
-                }
-            }
-        } else if ctx.reply_to.is_some() {
-            match ctx.reply_file().await {
-                Ok(Some((name, bytes))) => match String::from_utf8(bytes) {
-                    Ok(raw) => (raw, name),
-                    Err(err) => {
-                        return self
-                            .reply_tf(ctx, false, "settings.load_failed", &[("error", &err.to_string())])
-                            .await;
-                    }
-                },
-                Ok(None) => {
-                    return self
-                        .reply_tf(ctx, false, "settings.usage_loadaliases", &[("prefix", &prefix)])
-                        .await;
-                }
-                Err(err) => {
-                    return self
-                        .reply_tf(ctx, false, "settings.load_failed", &[("error", &err.to_string())])
-                        .await;
-                }
-            }
-        } else {
-            return self
-                .reply_tf(ctx, false, "settings.usage_loadaliases", &[("prefix", &prefix)])
-                .await;
-        };
-        let value: Value = match serde_json::from_str(&raw) {
-            Ok(value) => value,
-            Err(err) => {
-                return self
-                    .reply_tf(ctx, false, "settings.load_failed", &[("error", &err.to_string())])
-                    .await;
-            }
-        };
-        let mut pairs: Vec<(String, String)> = Vec::new();
-        match &value {
-            Value::Array(items) => {
-                for item in items {
-                    let alias = item.get("alias").and_then(Value::as_str);
-                    let command = item.get("command").and_then(Value::as_str);
-                    if let (Some(alias), Some(command)) = (alias, command) {
-                        pairs.push((alias.to_string(), command.to_string()));
-                    }
-                }
-            }
-            Value::Object(map) => {
-                for (alias, command) in map {
-                    if let Some(command) = command.as_str() {
-                        pairs.push((alias.clone(), command.to_string()));
-                    }
-                }
-            }
-            _ => {}
-        }
-        let mut loaded = Vec::new();
-        {
-            let mut store = ctx
-                .account
-                .store
-                .lock()
-                .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            let mut aliases: BTreeMap<String, String> =
-                store.get("settings.aliases").unwrap_or_default();
-            for (alias, command) in pairs {
-                let alias = alias.trim().to_lowercase();
-                if !valid_alias_name(&alias)
-                    || ctx.registry.find(&alias).is_some()
-                    || aliases.contains_key(&alias)
-                {
-                    continue;
-                }
-                let mut parts = command.trim().splitn(2, char::is_whitespace);
-                let target = parts.next().unwrap_or("").to_lowercase();
-                let preset = parts.next().unwrap_or("").trim();
-                let Some(found) = ctx.registry.find(&target) else {
-                    continue;
-                };
-                let value = if preset.is_empty() {
-                    found.def.name.to_string()
-                } else {
-                    format!("{} {}", found.def.name, preset)
-                };
-                aliases.insert(alias.clone(), value);
-                loaded.push(alias);
-            }
-            store.set("settings.aliases", &aliases)?;
-            store.save()?;
-        }
-        let count = loaded.len().to_string();
-        let page = {
-            let lang = ctx.lang;
-            let theme = ctx.account.theme();
-            let mut page = Page::new()
-                .h2(format!("{} {}", theme.icons.ok, t(lang, "settings.aliases_title")))
-                .p(tf(
-                    lang,
-                    "settings.aliases_loaded",
-                    &[("path", &path_text), ("count", &count)],
-                ));
-            if !loaded.is_empty() {
-                page = page.list(loaded);
-            }
-            page
-        };
-        ctx.reply_page(page).await
-    }
-
-    async fn alias_load(&self, ctx: &CommandContext) -> anyhow::Result<()> {
-        let prefix = ctx.account.prefix();
-        let map = ctx.account.aliases();
-        if map.is_empty() {
-            return self
-                .reply_tf(ctx, false, "settings.no_aliases", &[("prefix", &prefix)])
-                .await;
-        }
-        let dir = ctx.account.paths.root.join("backups");
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join("aliases.json");
-        let items: Vec<Value> = map
-            .iter()
-            .map(|(alias, command)| json!({ "alias": alias, "command": command }))
-            .collect();
-        let bytes = serde_json::to_vec_pretty(&items)?;
-        hetor_core::util::atomic_write(&path, &bytes)?;
-        let path_text = path.display().to_string();
-        let count = map.len().to_string();
-        let caption = tf(
-            ctx.lang,
-            "settings.aliasload_saved",
-            &[("path", &path_text), ("count", &count)],
-        );
-        ctx.account
-            .tg
-            .send_document(
-                ctx.peer,
-                &path,
-                Some(ctx.account.sanitize_text(caption)).filter(|value| !value.is_empty()),
-                ctx.reply_target(),
-            )
-            .await?;
-        Ok(())
-    }
-
     async fn toggle_cmd(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let prefix = ctx.account.prefix();
         let args = ctx.arg_list();
@@ -700,7 +531,7 @@ impl SettingsModule {
                 .await;
         };
         let name = raw.to_lowercase();
-        if name == "settings" {
+        if name == "security" || name == "settings" {
             return self
                 .reply_tf(ctx, false, "settings.cannot_clear_settings", &[])
                 .await;
@@ -885,77 +716,6 @@ impl SettingsModule {
             .await
     }
 
-    async fn blacklist_user(&self, ctx: &CommandContext, add: bool) -> anyhow::Result<()> {
-        let prefix = ctx.account.prefix();
-        let raw_opt = ctx.first_arg().map(str::to_string);
-        let target: i64 = if let Some(raw) = raw_opt {
-            match resolve_user_target(ctx, Some(&raw)).await {
-                Ok(user) => user.id,
-                Err(_) => {
-                    return self
-                        .reply_tf(ctx, false, "settings.target_not_found", &[("target", &raw)])
-                        .await;
-                }
-            }
-        } else if let Ok(user) = resolve_user_target(ctx, None).await {
-            user.id
-        } else if ctx.is_private {
-            ctx.chat_id
-        } else {
-            let key = if add {
-                "settings.who_to_blacklist"
-            } else {
-                "settings.who_to_unblacklist"
-            };
-            return self.reply_tf(ctx, false, key, &[("prefix", &prefix)]).await;
-        };
-        if target == 0 {
-            return self
-                .reply_tf(ctx, false, "settings.target_not_found", &[("target", "0")])
-                .await;
-        }
-        if add && (target == ctx.account.id || ctx.account.owners_list().contains(&target)) {
-            return self
-                .reply_tf(ctx, false, "settings.owner_blacklist", &[])
-                .await;
-        }
-        let changed = {
-            let mut store = ctx
-                .account
-                .store
-                .lock()
-                .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
-            let mut list: Vec<i64> = store.get("settings.blacklist_users").unwrap_or_default();
-            let changed = if add {
-                if list.contains(&target) {
-                    false
-                } else {
-                    list.push(target);
-                    true
-                }
-            } else if list.contains(&target) {
-                list.retain(|item| *item != target);
-                true
-            } else {
-                false
-            };
-            if changed {
-                store.set("settings.blacklist_users", &list)?;
-                store.save()?;
-            }
-            changed
-        };
-        let msg_key = match (add, changed) {
-            (true, true) => "settings.user_blacklisted",
-            (true, false) => "settings.user_already_blacklisted",
-            (false, true) => "settings.user_unblacklisted",
-            (false, false) => "settings.user_not_blacklisted",
-        };
-        let id_text = target.to_string();
-        self.reply_tf(ctx, changed || !add, msg_key, &[("id", &id_text)])
-            .await
-    }
-
     async fn clear_db(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let confirm = ctx
             .first_arg()
@@ -1038,6 +798,17 @@ fn user_has_access(ctx: &CommandContext, user_id: i64) -> bool {
     load_tsec_users(&store)
         .iter()
         .any(|rule| rule.target == user_id && rule.rule.is_active(now))
+}
+
+async fn sender_name_for(ctx: &CommandContext, user_id: i64) -> String {
+    if let Some(message) = ctx.account.fetch_message(ctx.peer, ctx.message_id).await {
+        if let Some(info) = hetor_tl::message_sender_info(&message) {
+            if info.id == user_id {
+                return info.display_name();
+            }
+        }
+    }
+    hetor_tl::UserInfo::from_id(user_id).display_name()
 }
 
 fn valid_alias_name(name: &str) -> bool {

@@ -790,6 +790,44 @@ def _emit_final(data, db, error, persistent):
     emit(payload)
 
 
+def _pick_doc(value, lang):
+    if isinstance(value, dict):
+        return (
+            value.get(lang)
+            or value.get("ru")
+            or value.get("en")
+            or next((v for v in value.values() if isinstance(v, str) and v), "")
+        )
+    if callable(value):
+        try:
+            value = value()
+        except Exception:
+            return ""
+    return "" if value is None else str(value)
+
+
+def _load_config_instance(cls, db):
+    instance = None
+    try:
+        instance = cls()
+    except Exception:
+        instance = None
+    if instance is not None:
+        instance._db = db
+        instance.database = db
+    config = None
+    if instance is not None:
+        config = getattr(instance, "config", None)
+    if not isinstance(config, loader.ModuleConfig):
+        config = getattr(cls, "config", None)
+    if isinstance(config, loader.ModuleConfig):
+        try:
+            config.bind(db)
+        except Exception:
+            pass
+    return instance, config
+
+
 async def handle_event_async(data, persistent=False):
     mode = data.get("mode") or "execute"
     module_file = data.get("module_file") or ""
@@ -830,6 +868,87 @@ async def handle_event_async(data, persistent=False):
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
             emit({"type": "final", "error": format_exception(exc), "missing": "", "db": {}})
+        return
+
+    if mode in ("config_info", "config_set"):
+        lang = str(data.get("lang") or "ru")
+        try:
+            module = load_module(module_file)
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            emit({"type": "final", "error": "import failed: " + format_exception(exc), "db": {}, "config": []})
+            return
+        cls = find_class(module, wanted)
+        if cls is None:
+            emit({"type": "final", "error": "module class was not found", "db": {}, "config": []})
+            return
+        db = _ModuleDB(dict(data.get("db") or {}))
+        instance, config = _load_config_instance(cls, db)
+        if not isinstance(config, loader.ModuleConfig):
+            if mode == "config_info":
+                emit({"type": "final", "error": None, "db": {}, "config": []})
+            else:
+                emit({"type": "final", "error": "module has no config", "db": {}})
+            return
+        if mode == "config_info":
+            options = []
+            for key, cv in list(config._values.items()):
+                validator = getattr(cv, "validator", None)
+                if isinstance(validator, type):
+                    try:
+                        validator = validator()
+                    except Exception:
+                        validator = None
+                ui = {}
+                if validator is not None:
+                    ui = dict(getattr(validator, "ui_options", {}) or {})
+                kind = ui.get("kind") or (
+                    getattr(validator, "internal_id", None) if validator is not None else None
+                ) or "String"
+                item = {
+                    "key": str(key),
+                    "default": utils._json_safe(cv.default),
+                    "value": utils._json_safe(config.get(key)),
+                    "doc": _pick_doc(getattr(cv, "doc", ""), lang),
+                    "kind": str(kind),
+                    "hidden": bool(ui.get("hidden", False)),
+                    "validator_doc": _pick_doc(getattr(validator, "doc", None), lang),
+                }
+                for extra_key in (
+                    "choices",
+                    "minimum",
+                    "maximum",
+                    "digits",
+                    "min_len",
+                    "max_len",
+                    "fixed_len",
+                    "inner_kind",
+                ):
+                    if extra_key in ui:
+                        item[extra_key] = utils._json_safe(ui[extra_key])
+                options.append(item)
+            emit({"type": "final", "error": None, "db": {}, "config": options})
+            return
+        key = str(data.get("key") or "")
+        if key not in config._values:
+            emit({"type": "final", "error": f"option '{key}' not found", "db": {}})
+            return
+        try:
+            config[key] = data.get("value")
+            value = config.get(key)
+            emit(
+                {
+                    "type": "final",
+                    "error": None,
+                    "db": {k: utils._json_safe(v) for k, v in db.raw.items()},
+                    "value": utils._json_safe(value),
+                }
+            )
+        except loader.validators.ValidationError as exc:
+            emit({"type": "final", "error": str(exc) or "validation error", "validation_error": True, "db": {}})
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            emit({"type": "final", "error": format_exception(exc), "db": {}})
         return
 
     try:

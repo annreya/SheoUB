@@ -33,6 +33,7 @@ impl Module for TestModule {
     fn commands(&self) -> Vec<CommandDef> {
         vec![
             CommandDef::new("ping", "hk.test._cmd_doc_ping").permission(Permission::Owner).usage(""),
+            CommandDef::new("uptime", "hk.test._cmd_doc_uptime").permission(Permission::Owner).usage(""),
             CommandDef::new("logs", "hk.test._cmd_doc_logs")
                 .permission(Permission::Owner)
                 .usage("[уровень] [модуль ...] [-f]"),
@@ -46,6 +47,7 @@ impl Module for TestModule {
     async fn on_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         match ctx.command {
             "ping" => crate::builtin::ping::run(ctx).await,
+            "uptime" => crate::builtin::ping::run_uptime(ctx).await,
             "logs" => self.logs(ctx).await,
             "clearlogs" => self.clear_logs(ctx).await,
             "suspend" => self.suspend(ctx).await,

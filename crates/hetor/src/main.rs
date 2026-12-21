@@ -943,7 +943,7 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".cfg settings",
+        ".cfg security",
         "Выберите параметр для модуля",
     )
     .await;
@@ -971,8 +971,8 @@ async fn cmd_selftest(
         ),
         (
             "settings",
-            ".cfg settings allow_nonstandart_prefixes true && alias_emoji *",
-            ".cfg settings allow_nonstandart_prefixes reset && alias_emoji reset",
+            ".cfg security allow_nonstandart_prefixes true && alias_emoji *",
+            ".cfg security allow_nonstandart_prefixes reset && alias_emoji reset",
         ),
         (
             "test",
@@ -1007,6 +1007,42 @@ async fn cmd_selftest(
         )
         .await;
         let _ = module;
+    }
+    // External (Python) modules: config schema and value updates go through the Python host.
+    if hetor_app::heroku_mods::scan(&account)
+        .iter()
+        .any(|module| module.stem.eq_ignore_ascii_case("Nick"))
+    {
+        run_command_step(
+            &account,
+            peer,
+            &mut rx,
+            &mut to_delete,
+            &mut report,
+            ".cfg Nick",
+            "Выберите параметр",
+        )
+        .await;
+        run_command_step(
+            &account,
+            peer,
+            &mut rx,
+            &mut to_delete,
+            &mut report,
+            ".cfg Nick current_nick selftest",
+            "сохранен",
+        )
+        .await;
+        run_command_step(
+            &account,
+            peer,
+            &mut rx,
+            &mut to_delete,
+            &mut report,
+            ".cfg Nick current_nick reset",
+            "сброшен",
+        )
+        .await;
     }
     // Grep setting: `| grep <text>` must keep only matching lines.
     {
@@ -1152,7 +1188,7 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".cfg settings allow_nonstandart_prefixes true",
+        ".cfg security allow_nonstandart_prefixes true",
         "сохранен",
     )
     .await;
@@ -1164,6 +1200,16 @@ async fn cmd_selftest(
         &mut report,
         ".ping",
         "𝙿𝚒𝚗𝚐",
+    )
+    .await;
+    run_command_step(
+        &account,
+        peer,
+        &mut rx,
+        &mut to_delete,
+        &mut report,
+        ".uptime",
+        "𝚄𝚙𝚝𝚒𝚖𝚎",
     )
     .await;
     tracing::error!("selftest error: sample failure");
@@ -1193,7 +1239,7 @@ async fn cmd_selftest(
         &mut rx,
         &mut to_delete,
         &mut report,
-        ".cfg settings allow_nonstandart_prefixes false",
+        ".cfg security allow_nonstandart_prefixes false",
         "сохранен",
     )
     .await;

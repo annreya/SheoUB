@@ -5,7 +5,92 @@ use hetor_core::t;
 
 use crate::registry::CommandContext;
 
-pub(crate) const DEFAULT_TEMPLATE: &str = " <b>𝙿𝚒𝚗𝚐: </b><code>{ping}</code><b> 𝚖𝚜 </b>\n<b> 𝚄𝚙𝚝𝚒𝚖𝚎: </b><code>{uptime}</code>";
+pub(crate) const DEFAULT_TEMPLATE: &str = "<blockquote>┌\n├ <b>𝙿𝚒𝚗𝚐:</b> <code>{ping}</code> мс\n└</blockquote>\n<blockquote>┌\n├ <b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{uptime}</code>\n└</blockquote>";
+
+async fn prepare_placeholder(
+    ctx: &CommandContext,
+    initial: &str,
+) -> anyhow::Result<(hetor_tl::PeerRef, i32)> {
+    if ctx.outgoing && ctx.message_id > 0 {
+        ctx.account
+            .tg
+            .edit_text(ctx.peer, ctx.message_id, initial.to_string())
+            .await?;
+        Ok((ctx.peer, ctx.message_id))
+    } else {
+        let reply_to = ctx.reply_target();
+        let sent = ctx.account.tg.send_text(ctx.peer, initial.to_string(), reply_to, false).await?;
+        Ok((ctx.peer, sent.id()))
+    }
+}
+
+fn is_block_markup(message: &str) -> bool {
+    ["<blockquote", "<pre", "<table", "<figure", "<h1", "<h2", "<h3", "<ul", "<ol"]
+        .iter()
+        .any(|tag| message.contains(tag))
+}
+
+async fn finish(
+    ctx: &CommandContext,
+    peer: hetor_tl::PeerRef,
+    target_id: i32,
+    message: String,
+    title: &str,
+) -> anyhow::Result<()> {
+    let body = message.replace("\r\n", "<br>").replace('\n', "<br>");
+    let block = if is_block_markup(&message) {
+        body
+    } else {
+        format!("<p>{body}</p>")
+    };
+    let rich = ctx.account.sanitize_html(block);
+    let fallback = ctx
+        .account
+        .sanitize_text(hetor_core::util::html_to_plain(&message));
+    let (rich, fallback) = ctx.account.filter_grep(ctx, rich, fallback);
+    let has_media = rich.contains("<img") || rich.contains("<figure");
+    if !has_media {
+        if ctx.account.tg.edit_html(peer, target_id, rich.clone()).await.is_ok() {
+            return Ok(());
+        }
+    }
+    if ctx.account.is_premium()
+        && ctx
+            .account
+            .tg
+            .edit_rich(peer, target_id, rich.clone(), Some(fallback.clone()))
+            .await
+            .is_ok()
+    {
+        return Ok(());
+    }
+    if ctx.account.bot_api().is_some() {
+        let plain = hetor_core::util::html_to_plain(&rich);
+        let desc = plain.lines().next().unwrap_or(title).to_string();
+        if crate::inline_panel::send_article(
+            &ctx.account,
+            ctx.peer,
+            ctx.chat_id,
+            title,
+            &hetor_core::util::truncate(&desc, 120),
+            rich.clone(),
+            ctx.reply_target(),
+            ctx.topic_id,
+        )
+        .await
+        .is_ok()
+        {
+            let _ = ctx.account.tg.delete_message(peer, target_id).await;
+            return Ok(());
+        }
+    }
+    let html = ctx.account.sanitize_html(message);
+    if ctx.account.tg.edit_html(peer, target_id, html.clone()).await.is_err() {
+        let fallback = ctx.account.sanitize_text(hetor_core::util::html_to_plain(&html));
+        let _ = ctx.account.tg.edit_html(peer, target_id, fallback).await;
+    }
+    Ok(())
+}
 
 /// Port of Heroku `test.py::ping`.
 pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
@@ -32,17 +117,7 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
     if initial.trim().is_empty() {
         initial = "…".to_string();
     }
-    let (peer, target_id) = if ctx.outgoing && ctx.message_id > 0 {
-        ctx.account
-            .tg
-            .edit_text(ctx.peer, ctx.message_id, initial)
-            .await?;
-        (ctx.peer, ctx.message_id)
-    } else {
-        let reply_to = ctx.reply_target();
-        let sent = ctx.account.tg.send_text(ctx.peer, initial, reply_to, false).await?;
-        (ctx.peer, sent.id())
-    };
+    let (peer, target_id) = prepare_placeholder(ctx, &initial).await?;
 
     let ping = started.elapsed().as_secs_f64() * 1000.0;
     let ping_text = format!("{ping:.3}");
@@ -87,59 +162,18 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
         let _ = ctx.account.tg.edit_html(peer, target_id, ctx.account.sanitize_html(error)).await;
         return Ok(());
     }
+    finish(ctx, peer, target_id, message, "Ping").await
+}
 
-    let block = format!(
-        "<p>{}</p>",
-        message.replace("\r\n", "<br>").replace('\n', "<br>")
+/// `.uptime`: shows how long the userbot has been running.
+pub async fn run_uptime(ctx: &CommandContext) -> anyhow::Result<()> {
+    let (peer, target_id) = prepare_placeholder(ctx, "…").await?;
+    let uptime = heroku_uptime(ctx.account.uptime().as_secs());
+    let message = format!(
+        "<blockquote>┌\n├ <b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{}</code>\n└</blockquote>",
+        escape_html(&uptime)
     );
-    let rich = ctx.account.sanitize_html(block);
-    let fallback = ctx
-        .account
-        .sanitize_text(hetor_core::util::html_to_plain(&message));
-    let (rich, fallback) = ctx.account.filter_grep(ctx, rich, fallback);
-    let has_media = rich.contains("<img") || rich.contains("<figure");
-    if !has_media {
-        if ctx.account.tg.edit_html(peer, target_id, rich.clone()).await.is_ok() {
-            return Ok(());
-        }
-    }
-    if ctx.account.is_premium()
-        && ctx
-            .account
-            .tg
-            .edit_rich(peer, target_id, rich.clone(), Some(fallback.clone()))
-            .await
-            .is_ok()
-    {
-        return Ok(());
-    }
-    if ctx.account.bot_api().is_some() {
-        let title = "Ping";
-        let plain = hetor_core::util::html_to_plain(&rich);
-        let desc = plain.lines().next().unwrap_or("Ping").to_string();
-        if crate::inline_panel::send_article(
-            &ctx.account,
-            ctx.peer,
-            ctx.chat_id,
-            title,
-            &hetor_core::util::truncate(&desc, 120),
-            rich.clone(),
-            ctx.reply_target(),
-            ctx.topic_id,
-        )
-        .await
-        .is_ok()
-        {
-            let _ = ctx.account.tg.delete_message(peer, target_id).await;
-            return Ok(());
-        }
-    }
-    let html = ctx.account.sanitize_html(message);
-    if ctx.account.tg.edit_html(peer, target_id, html.clone()).await.is_err() {
-        let fallback = ctx.account.sanitize_text(hetor_core::util::html_to_plain(&html));
-        let _ = ctx.account.tg.edit_html(peer, target_id, fallback).await;
-    }
-    Ok(())
+    finish(ctx, peer, target_id, message, "Uptime").await
 }
 
 fn find_unknown_placeholder(message: &str, values: &[(&str, String)]) -> Option<String> {

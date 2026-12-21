@@ -917,7 +917,7 @@ pub async fn handle_bot_message(
                 }
                 return Ok(());
             }
-            crate::builtin::cfg::consume_pending_input_bot(account, api, chat_id, &text).await;
+            crate::builtin::cfg::consume_pending_input_bot(account, api, chat_id, &payload, &text).await;
             return Ok(());
         }
     }

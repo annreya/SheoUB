@@ -22,7 +22,6 @@ use crate::registry::Registry;
 pub fn register_all(registry: &mut Registry) -> anyhow::Result<()> {
     registry.register(Arc::new(help::HelpModule))?;
     registry.register(Arc::new(info::InfoModule))?;
-    registry.register(Arc::new(settings::SettingsModule))?;
     registry.register(Arc::new(loader::LoaderModule))?;
     registry.register(Arc::new(nonick::ExtraSettingsModule))?;
     registry.register(Arc::new(security::SecurityModule))?;
