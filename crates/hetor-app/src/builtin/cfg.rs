@@ -35,7 +35,7 @@ struct Mod {
 
 static TRANSLATE_PROVIDERS: &[&str] = &["telegram", "google"];
 
-static DEFAULT_PING_MESSAGE: &str = "<blockquote><b>𝙿𝚒𝚗𝚐:</b> <code>{ping}</code> мс</blockquote><blockquote><b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{uptime}</code></blockquote>";
+static DEFAULT_PING_MESSAGE: &str = "<blockquote><b>𝙿𝚒𝚗𝚐:</b> <code>{ping}</code> мс</blockquote>\n<b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{uptime}</code>";
 pub(crate) const DEFAULT_INFO_BANNER: &str = "https://raw.githubusercontent.com/annreya/hetor/main/assets/hetor-banner.jpg";
 
 fn pick(lang: Lang, pair: &(&'static str, &'static str)) -> &'static str {
