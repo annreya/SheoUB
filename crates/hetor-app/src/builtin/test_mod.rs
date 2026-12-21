@@ -82,57 +82,16 @@ fn level_display_name(level: i64) -> String {
 }
 
 
-fn split_error_message(message: &str) -> (String, String) {
-    let cleaned = message.trim();
-    if cleaned.is_empty() {
-        return (String::new(), String::new());
-    }
-    if let Some((head, tail)) = cleaned.split_once('\n') {
-        if head.contains("Traceback") {
-            let last = tail.lines().last().unwrap_or(head).trim().to_string();
-            return (last, cleaned.to_string());
-        }
-        return (head.trim().to_string(), tail.trim().to_string());
-    }
-    if let Some((head, tail)) = cleaned.split_once(": ") {
-        return (head.trim().to_string(), tail.trim().to_string());
-    }
-    (cleaned.to_string(), cleaned.to_string())
-}
-
-fn error_log_html(entry: &log_buffer::LogEntry) -> (String, String) {
-    let target = entry.target.as_str();
-    let function = target.rsplit("::").next().unwrap_or(target);
-    let file = entry.file.replace('\\', "/");
-    let file = file
-        .rsplitn(3, '/')
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .join("/");
-    let source = if entry.line > 0 && !file.is_empty() {
-        format!("{file}:{}", entry.line)
-    } else if !file.is_empty() {
-        file
+fn error_log_html(entry: &log_buffer::LogEntry) -> String {
+    let cleaned = entry.message.trim();
+    if cleaned.contains('\n') {
+        format!(
+            "<blockquote expandable><pre><code class=\"language-python\">{}</code></pre></blockquote>",
+            escape_html(cleaned)
+        )
     } else {
-        target.to_string()
-    };
-    let (message_text, error_text) = split_error_message(&entry.message);
-    let token = format!("{:032x}", rand::random::<u128>());
-    let buttons = crate::botapi::rich_button_row(&[(
-        "Full traceback".to_string(),
-        format!("log:{token}"),
-    )]);
-    let html = format!(
-        "<blockquote expandable><b>Source:</b> <code>{}</code> in <code>{}</code>\n<b>Error:</b>\n<pre><code class=\"language-python\">{}</code></pre>\n<b>Message:</b> <code>{}</code></blockquote>\n{}",
-        escape_html(&source),
-        escape_html(function),
-        escape_html(&error_text),
-        escape_html(&message_text),
-        buttons,
-    );
-    (html, token)
+        format!("<blockquote><code>{}</code></blockquote>", escape_html(cleaned))
+    }
 }
 
 async fn send_log_entries(
@@ -168,11 +127,7 @@ async fn send_log_entries(
                 pending.clear();
                 last_group = None;
             }
-            let (html, token) = error_log_html(entry);
-            if let Ok(mut store) = account.store.lock() {
-                let _ = store.set(&format!("logs.traceback.{token}"), &entry.message);
-                let _ = store.save();
-            }
+            let html = error_log_html(entry);
             let mut sent = false;
             if let Some((api, chat_id, tid)) = &bot_ctx {
                 match api
