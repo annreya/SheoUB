@@ -64,8 +64,8 @@ impl Default for PluginConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            api_id: None,
-            api_hash: None,
+            api_id: Some(17349),
+            api_hash: Some("344583e45741c457fe1862106095a5eb".to_string()),
             prefix: ".".to_string(),
             language: "ru".to_string(),
             log_level: "info".to_string(),

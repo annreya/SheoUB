@@ -5,7 +5,7 @@ use hetor_core::t;
 
 use crate::registry::CommandContext;
 
-pub(crate) const DEFAULT_TEMPLATE: &str = "<blockquote>┌\n├ <b>𝙿𝚒𝚗𝚐:</b> <code>{ping}</code> мс\n└</blockquote>\n<blockquote>┌\n├ <b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{uptime}</code>\n└</blockquote>";
+pub(crate) const DEFAULT_TEMPLATE: &str = "<blockquote><b>𝙿𝚒𝚗𝚐:</b> <code>{ping}</code> мс</blockquote><blockquote><b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{uptime}</code></blockquote>";
 
 async fn prepare_placeholder(
     ctx: &CommandContext,
@@ -170,7 +170,7 @@ pub async fn run_uptime(ctx: &CommandContext) -> anyhow::Result<()> {
     let (peer, target_id) = prepare_placeholder(ctx, "…").await?;
     let uptime = heroku_uptime(ctx.account.uptime().as_secs());
     let message = format!(
-        "<blockquote>┌\n├ <b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{}</code>\n└</blockquote>",
+        "<blockquote><b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{}</code></blockquote>",
         escape_html(&uptime)
     );
     finish(ctx, peer, target_id, message, "Uptime").await
