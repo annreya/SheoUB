@@ -602,8 +602,140 @@ fn restore_legacy_mod_b64(root: &Path, files_value: &Value) -> anyhow::Result<us
     Ok(count)
 }
 
+fn is_heroku_internal_table(table: &str) -> bool {
+    matches!(
+        table,
+        "LoaderMod"
+            | "CoreMod"
+            | "UpdaterMod"
+            | "HerokuBackupMod"
+            | "Help"
+            | "HerokuConfigMod"
+            | "HerokuInfoMod"
+            | "Translator"
+            | "APIRatelimiterMod"
+            | "Quickstart"
+            | "Updater"
+            | "LoaderRestrictor"
+    ) || table.starts_with("heroku.")
+}
+
+/// Detects a database exported by the Python userbot (tables map: `LoaderMod`, `heroku.main`, ...).
+fn is_heroku_db(value: &Value) -> bool {
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    if map.contains_key("store") {
+        return false;
+    }
+    if map.contains_key("settings.prefix") || map.contains_key("loader.sources") {
+        return false;
+    }
+    map.contains_key("heroku.security") || map.contains_key("heroku.main") || map.contains_key("LoaderMod")
+}
+
+/// Converts a Python-userbot database into hetor store keys.
+fn heroku_db_to_store(db: &serde_json::Map<String, Value>) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    if let Some(security) = db.get("heroku.security").and_then(Value::as_object) {
+        if let Some(owner) = security.get("owner") {
+            let owners: Vec<Value> = match owner {
+                Value::Array(items) => items.clone(),
+                Value::Number(number) => vec![Value::Number(number.clone())],
+                Value::String(text) => text
+                    .trim()
+                    .parse::<i64>()
+                    .ok()
+                    .map(|id| vec![json!(id)])
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            if !owners.is_empty() {
+                out.insert("security.owners".to_string(), Value::Array(owners));
+            }
+        }
+    }
+    if let Some(main) = db.get("heroku.main").and_then(Value::as_object) {
+        if let Some(prefix) = main.get("command_prefix").and_then(Value::as_str) {
+            if !prefix.is_empty() {
+                out.insert("settings.prefix".to_string(), json!(prefix));
+            }
+        }
+        if let Some(prefixes) = main.get("command_prefixes") {
+            if prefixes.as_object().map(|map| !map.is_empty()).unwrap_or(false) {
+                out.insert("settings.command_prefixes".to_string(), prefixes.clone());
+            }
+        }
+        if let Some(users) = main.get("nonickusers") {
+            let ids: Vec<i64> = match users {
+                Value::Array(items) => items.iter().filter_map(Value::as_i64).collect(),
+                Value::Number(number) => number.as_i64().into_iter().collect(),
+                _ => Vec::new(),
+            };
+            if !ids.is_empty() {
+                out.insert("settings.nonick_users".to_string(), json!(ids));
+            }
+        }
+    }
+    if let Some(core) = db.get("CoreMod").and_then(Value::as_object) {
+        if let Some(config) = core.get("__config__").and_then(Value::as_object) {
+            if let Some(flag) = config.get("rich_mode") {
+                out.insert("settings.rich_mode".to_string(), flag.clone());
+            }
+            if let Some(flag) = config.get("allow_nonstandart_prefixes") {
+                out.insert("settings.allow_nonstandart_prefixes".to_string(), flag.clone());
+            }
+        }
+    }
+    if let Some(sources) = db
+        .get("LoaderMod")
+        .and_then(|value| value.get("loaded_modules"))
+        .and_then(Value::as_object)
+    {
+        if !sources.is_empty() {
+            out.insert("loader.sources".to_string(), Value::Object(sources.clone()));
+        }
+    }
+    for (table, value) in db {
+        if is_heroku_internal_table(table) {
+            continue;
+        }
+        let Some(columns) = value.as_object() else {
+            continue;
+        };
+        for (key, column) in columns {
+            out.insert(format!("hmod.{table}.{table}.{key}"), column.clone());
+        }
+    }
+    out
+}
+
 fn restore_store_json(store: &std::sync::Mutex<hetor_core::Store>, raw: &[u8]) -> anyhow::Result<usize> {
     let value: Value = serde_json::from_slice(raw)?;
+    if is_heroku_db(&value) {
+        let db = value.as_object().cloned().unwrap_or_default();
+        let mut map = heroku_db_to_store(&db);
+        let mut store = store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+        if let (Some(new_owners), Some(existing)) = (
+            map.get("security.owners").and_then(Value::as_array).cloned(),
+            store.get::<Vec<Value>>("security.owners"),
+        ) {
+            let mut merged: Vec<Value> = existing;
+            for owner in new_owners {
+                if !merged.iter().any(|item| item == &owner) {
+                    merged.push(owner);
+                }
+            }
+            map.insert("security.owners".to_string(), Value::Array(merged));
+        }
+        let count = map.len();
+        store.replace_all(map);
+        store.save()?;
+        tracing::info!("backup: Heroku database imported ({count} store keys)");
+        return Ok(count);
+    }
     let map_value = match value.get("store") {
         Some(store) if store.is_object() => store.clone(),
         _ => value,
@@ -675,7 +807,7 @@ pub fn restore_all_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Result
                     count
                 }
                 Err(err) => {
-                    tracing::warn!("restoreall: mods.zip restore failed: {err:#}");
+                    tracing::error!("restoreall: mods.zip restore failed: {err:#}");
                     0
                 }
             },
@@ -924,6 +1056,53 @@ mod tests {
             Some("https://example.com/Nick.py")
         );
         assert_eq!(std::fs::read(mods_dir.join("Nick.py")).unwrap(), b"# nick\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn heroku_database_is_imported() {
+        let root = temp_dir("heroku-db");
+        let store = std::sync::Mutex::new(hetor_core::Store::load(root.join("store.json")));
+        {
+            let mut guard = store.lock().unwrap();
+            guard.set("security.owners", &vec![json!(1)]).unwrap();
+        }
+        let db = json!({
+            "heroku.security": {"owner": [77646148, 33955752], "all_users": [33955752]},
+            "heroku.main": {
+                "command_prefix": "&",
+                "command_prefixes": {"1": ["!"]},
+                "nonickusers": [857940992]
+            },
+            "heroku.inline": {"custom_bot": "bot"},
+            "LoaderMod": {"loaded_modules": {"SheoMusMod": "https://example.com/SheoMus.py"}},
+            "CoreMod": {"__config__": {"rich_mode": false, "allow_nonstandart_prefixes": false}},
+            "SheoMus": {"allowed_chats": ["-1001"], "emojis_enabled": true}
+        });
+        let raw = serde_json::to_vec(&db).unwrap();
+        let count = restore_store_json(&store, &raw).unwrap();
+        assert!(count >= 4);
+        let guard = store.lock().unwrap();
+        let owners: Vec<Value> = guard.get("security.owners").unwrap();
+        assert!(owners.contains(&json!(1)));
+        assert!(owners.contains(&json!(77646148)));
+        assert!(owners.contains(&json!(33955752)));
+        assert_eq!(guard.get::<String>("settings.prefix").as_deref(), Some("&"));
+        assert_eq!(
+            guard.get::<Vec<i64>>("settings.nonick_users"),
+            Some(vec![857940992])
+        );
+        let chats: Vec<String> = guard.get("hmod.SheoMus.SheoMus.allowed_chats").unwrap();
+        assert_eq!(chats, vec!["-1001".to_string()]);
+        assert!(guard.get::<bool>("hmod.SheoMus.SheoMus.emojis_enabled").unwrap());
+        assert!(guard.get::<Value>("heroku.inline").is_none());
+        assert!(guard.get::<Value>("hmod.heroku.inline").is_none());
+        let sources: BTreeMap<String, String> = guard.get("loader.sources").unwrap();
+        assert_eq!(
+            sources.get("SheoMusMod").map(String::as_str),
+            Some("https://example.com/SheoMus.py")
+        );
+        drop(guard);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

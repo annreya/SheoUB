@@ -287,11 +287,11 @@ fn module_commands_quote(entry: &ModEntry, prefix: &str) -> Option<String> {
         .map(|n| format!("<code>{}</code>", esc(&strip_cmd_suffix(n))))
         .collect::<Vec<_>>();
     let mut lines = String::new();
-    for chunk in items.chunks(4) {
-        if !lines.is_empty() {
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
             lines.push_str("<br>");
         }
-        lines.push_str(&chunk.join(" · "));
+        lines.push_str(item);
     }
     match layout {
         CommandsLayout::Inline => Some(format!("<blockquote>{lines}</blockquote>\n")),

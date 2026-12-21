@@ -30,6 +30,7 @@ import types as pytypes
 import herokutl
 import heroku
 from heroku import loader, types, utils
+from heroku.inline.types import InlineCall
 
 sys.modules.setdefault("telethon", herokutl)
 sys.modules.setdefault("telethon.errors", herokutl.errors)
@@ -648,7 +649,7 @@ def format_exception(exc):
 
 
 
-class CallbackCall:
+class CallbackCall(InlineCall):
     def __init__(self, info):
         self.chat_id = int(info.get("chat_id") or 0)
         self.message_id = int(info.get("message_id") or 0)

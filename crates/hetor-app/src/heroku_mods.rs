@@ -7,7 +7,7 @@
 //! compatibility shim (`heroku_runtime/`) that talks back to the Rust side and reuses the
 //! already authorized account session — no new Telegram session is ever created.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,6 +31,8 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ("heroku/utils.py", include_str!("heroku_runtime/heroku/utils.py")),
     ("heroku/types.py", include_str!("heroku_runtime/heroku/types.py")),
     ("heroku/validators.py", include_str!("heroku_runtime/heroku/validators.py")),
+    ("heroku/inline/__init__.py", include_str!("heroku_runtime/heroku/inline/__init__.py")),
+    ("heroku/inline/types.py", include_str!("heroku_runtime/heroku/inline/types.py")),
     ("heroku/main.py", include_str!("heroku_runtime/heroku/main.py")),
     ("heroku/modules/__init__.py", include_str!("heroku_runtime/heroku/modules/__init__.py")),
     ("herokutl/__init__.py", include_str!("heroku_runtime/herokutl/__init__.py")),
@@ -109,6 +111,18 @@ pub fn unload_module(module: &HModule) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn warn_once(path: &Path, state: &str, message: &str) {
+    static WARNED: OnceLock<std::sync::Mutex<HashSet<String>>> = OnceLock::new();
+    let key = format!("{}::{}", path.display(), state);
+    let set = WARNED.get_or_init(|| std::sync::Mutex::new(HashSet::new()));
+    if let Ok(mut guard) = set.lock() {
+        if !guard.insert(key) {
+            return;
+        }
+    }
+    warn!("модуль {}: {message}", path.file_name().and_then(|name| name.to_str()).unwrap_or("?"));
+}
+
 /// Lists Heroku modules found in `<data>/heroku_modules/` (top level only).
 pub fn scan(account: &AccountRuntime) -> Vec<HModule> {
     let dir = modules_dir(&account.paths.root);
@@ -130,10 +144,19 @@ pub fn scan(account: &AccountRuntime) -> Vec<HModule> {
         if path.extension().and_then(|ext| ext.to_str()).map(str::to_lowercase).as_deref() != Some("py") {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(&path) else {
-            continue;
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(err) => {
+                warn_once(&path, &format!("read failed: {err}"), &format!("не удалось прочитать файл: {err}"));
+                continue;
+            }
         };
         let Some(mut meta) = parse_module(&source, &path) else {
+            warn_once(
+                &path,
+                &format!("parse failed: {}", source.len()),
+                "не удалось распознать модуль (нет класса loader.Module или команд)",
+            );
             continue;
         };
         meta.disabled = disabled.iter().any(|item| item.eq_ignore_ascii_case(&meta.stem));
@@ -940,12 +963,18 @@ pub async fn module_config_info(
         "db": db,
         "lang": account.lang().code(),
     });
-    let value = run_host_once(account, payload, Duration::from_secs(40)).await?;
+    let value = run_host_once(account, payload, Duration::from_secs(40))
+        .await
+        .map_err(|err| {
+            tracing::error!("модуль {}: настройки не загружены: {err}", module.name);
+            err
+        })?;
     if let Some(err) = value
         .get("error")
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
     {
+        tracing::error!("модуль {}: настройки не загружены: {err}", module.name);
         return Err(err.to_string());
     }
     Ok(value
@@ -984,6 +1013,9 @@ pub async fn module_config_set(
                 .and_then(Value::as_str)
                 .filter(|text| !text.is_empty())
                 .map(str::to_string);
+            if let Some(err) = error.as_deref() {
+                tracing::error!("модуль {}: настройка «{key}» не сохранена: {err}", module.name);
+            }
             if error.is_none() {
                 if let Some(map) = response.get("db").and_then(Value::as_object) {
                     if let Ok(mut store) = account.store.lock() {
@@ -1003,11 +1035,14 @@ pub async fn module_config_set(
                     .unwrap_or(false),
             }
         }
-        Err(error) => ConfigSetOutcome {
-            value: Value::Null,
-            error: Some(error),
-            validation: false,
-        },
+        Err(error) => {
+            tracing::error!("модуль {}: настройка «{key}» не сохранена: {error}", module.name);
+            ConfigSetOutcome {
+                value: Value::Null,
+                error: Some(error),
+                validation: false,
+            }
+        }
     }
 }
 
@@ -1993,8 +2028,19 @@ async fn host_session_reader(
         let mut reader = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = reader.next_line().await {
             let trimmed = line.trim_end();
-            if !trimmed.is_empty() {
-                debug!("module host stderr: {trimmed}");
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_lowercase();
+            if trimmed.starts_with("Traceback")
+                || trimmed.contains("Error")
+                || trimmed.contains("Exception")
+                || lower.contains("error")
+                || lower.contains("exception")
+            {
+                tracing::error!("module host: {trimmed}");
+            } else {
+                warn!("module host: {trimmed}");
             }
         }
     });
@@ -2046,7 +2092,8 @@ async fn host_session_reader(
                     .to_ascii_uppercase();
                 let message = value.get("message").and_then(Value::as_str).unwrap_or("");
                 match level.as_str() {
-                    "ERROR" | "CRITICAL" | "WARNING" => warn!("module host {message}"),
+                    "ERROR" | "CRITICAL" => tracing::error!("module host {message}"),
+                    "WARNING" => warn!("module host {message}"),
                     "DEBUG" => debug!("module host {message}"),
                     _ => info!("module host {message}"),
                 }
@@ -2127,6 +2174,63 @@ async fn session_for(
     ));
     sessions.insert(account.id, Arc::clone(&session));
     Ok(session)
+}
+
+fn missing_python_module(error: &str) -> Option<String> {
+    let marker = "No module named '";
+    let start = error.find(marker)? + marker.len();
+    let rest = &error[start..];
+    let end = rest.find('\'')?;
+    let name = &rest[..end];
+    let top = name.split('.').next().unwrap_or(name);
+    if top.is_empty() || top == "heroku" || top == "herokutl" {
+        return None;
+    }
+    Some(top.to_string())
+}
+
+fn pip_package_for(module: &str) -> &str {
+    match module {
+        "PIL" => "Pillow",
+        "cv2" => "opencv-python-headless",
+        "yaml" => "PyYAML",
+        "bs4" => "beautifulsoup4",
+        "dateutil" => "python-dateutil",
+        "Crypto" => "pycryptodome",
+        "OpenSSL" => "pyOpenSSL",
+        "sklearn" => "scikit-learn",
+        "magic" => "python-magic",
+        "grapheme" => "grapheme",
+        "telethon" => "telethon",
+        _ => module,
+    }
+}
+
+async fn install_python_package(python: &Path, module: &str) -> bool {
+    let package = pip_package_for(module);
+    info!("устанавливаю Python-зависимость модуля: {package}");
+    let output = tokio::process::Command::new(python)
+        .args(["-m", "pip", "install", "--disable-pip-version-check", package])
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    match output {
+        Ok(output) if output.status.success() => {
+            info!("Python-зависимость установлена: {package}");
+            true
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let lines: Vec<&str> = stderr.lines().rev().take(3).collect();
+            let tail = lines.into_iter().rev().collect::<Vec<_>>().join(" | ");
+            tracing::error!("не удалось установить {package}: {tail}");
+            false
+        }
+        Err(err) => {
+            tracing::error!("не удалось запустить pip для {package}: {err}");
+            false
+        }
+    }
 }
 
 /// Executes a command of a Heroku module through the Python compatibility host.
@@ -2217,7 +2321,41 @@ pub async fn execute(
             api.answer_callback(event.cb_id.as_deref().unwrap_or(""), "", false).await;
         }
     }
-    let response = result?;
+    let mut response = match result {
+        Ok(response) => response,
+        Err(err) => {
+            let message = format!("{err:#}");
+            tracing::error!("модуль {}: команда {}: {message}", module.name, event.invoked);
+            if let Some(missing) = missing_python_module(&message) {
+                tracing::error!("модуль {}: не хватает Python-пакета «{missing}»", module.name);
+                if install_python_package(&python, &missing).await {
+                    session
+                        .call(&payload, module, event, Duration::from_secs(900))
+                        .await?
+                } else {
+                    return Err(err);
+                }
+            } else {
+                return Err(err);
+            }
+        }
+    };
+    if let Some(err) = response
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|text| !text.trim().is_empty())
+    {
+        if let Some(missing) = missing_python_module(&err) {
+            tracing::error!("модуль {}: не хватает Python-пакета «{missing}»", module.name);
+            if install_python_package(&python, &missing).await {
+                let retry = session
+                    .call(&payload, module, event, Duration::from_secs(900))
+                    .await?;
+                response = retry;
+            }
+        }
+    }
 
     if let Some(db) = response.get("db").and_then(Value::as_object) {
         let mut store = account
@@ -2232,6 +2370,7 @@ pub async fn execute(
 
     if let Some(err) = response.get("error").and_then(Value::as_str) {
         if !err.trim().is_empty() {
+            tracing::error!("модуль {} (команда {}): {err}", module.name, event.invoked);
             let text = account.sanitize_text(format!("Ошибка модуля «{}»: {err}", module.name));
             let _ = account
                 .tg
@@ -2344,7 +2483,7 @@ pub async fn execute_callback(
     }
     if let Some(err) = response.get("error").and_then(Value::as_str) {
         if !err.trim().is_empty() {
-            warn!("Python module callback {method} failed: {err}");
+            tracing::error!("модуль {} (callback {method}): {err}", module.name);
         }
     }
     Ok(())
