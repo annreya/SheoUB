@@ -322,6 +322,26 @@ fn module_button(
     )
 }
 
+fn render_module_table(
+    entries: &[&ModEntry],
+    prefix: &str,
+    scope: i64,
+    filter: HelpFilter,
+) -> String {
+    let mut html = String::from("<table compact>\n");
+    for entry in entries {
+        let button = inline_module_button(entry, prefix, scope, 0, filter);
+        let commands = module_commands_quote(entry, prefix)
+            .map(|quote| quote.trim_end().to_string())
+            .unwrap_or_else(|| "—".to_string());
+        html.push_str(&format!(
+            "<tr><td>{button}</td><td>{commands}</td></tr>\n"
+        ));
+    }
+    html.push_str("</table>\n");
+    html
+}
+
 /// Renders the Rich Message help article for the chat `scope` and `page`.
 ///
 /// Supports Heroku's `.help` flags: `-f` shows hidden modules, `-c` only built-in
@@ -374,55 +394,19 @@ fn render_home(
     let _ = page;
     if !core.is_empty() {
         html.push_str(&format!(
-            "<details><summary><b>{} ({})</b></summary>\n",
+            "<p><b>{} ({})</b></p>\n",
             esc(&hk(lang, "help", "rich_core")),
             core_total
         ));
-        for entry in &core {
-            if commands_layout(entry, &prefix) == CommandsLayout::Expanded {
-                let button = module_button(entry, &prefix, scope, 0, filter);
-                html.push_str(&rich_button_row(std::slice::from_ref(&button)));
-                html.push('\n');
-                if let Some(quote) = module_commands_quote(entry, &prefix) {
-                    html.push_str(&quote);
-                }
-            } else {
-                let btn = inline_module_button(entry, &prefix, scope, 0, filter);
-                let cmds = commands_line_html(entry, &prefix);
-                if cmds.is_empty() {
-                    html.push_str(&format!("<p>{btn}</p>\n"));
-                } else {
-                    html.push_str(&format!("<p>{btn} — {cmds}</p>\n"));
-                }
-            }
-        }
-        html.push_str("</details>\n");
+        html.push_str(&render_module_table(&core, &prefix, scope, filter));
     }
     if !loaded.is_empty() {
         html.push_str(&format!(
-            "<details><summary><b>{} ({})</b></summary>\n",
+            "<p><b>{} ({})</b></p>\n",
             esc(&hk(lang, "help", "rich_modules")),
             loaded_total
         ));
-        for entry in &loaded {
-            if commands_layout(entry, &prefix) == CommandsLayout::Expanded {
-                let button = module_button(entry, &prefix, scope, 0, filter);
-                html.push_str(&rich_button_row(std::slice::from_ref(&button)));
-                html.push('\n');
-                if let Some(quote) = module_commands_quote(entry, &prefix) {
-                    html.push_str(&quote);
-                }
-            } else {
-                let btn = inline_module_button(entry, &prefix, scope, 0, filter);
-                let cmds = commands_line_html(entry, &prefix);
-                if cmds.is_empty() {
-                    html.push_str(&format!("<p>{btn}</p>\n"));
-                } else {
-                    html.push_str(&format!("<p>{btn} — {cmds}</p>\n"));
-                }
-            }
-        }
-        html.push_str("</details>\n");
+        html.push_str(&render_module_table(&loaded, &prefix, scope, filter));
     }
     if core.is_empty() && loaded.is_empty() {
         html.push_str(&format!(
@@ -822,10 +806,7 @@ fn language_panel_html() -> String {
             ("Русский".to_string(), "set:lang:ru".to_string()),
             ("English".to_string(), "set:lang:en".to_string()),
         ]),
-        rich_button_row(&[
-            ("Українська".to_string(), "set:lang:uk".to_string()),
-            ("Назад".to_string(), "menu:home".to_string()),
-        ])
+        rich_button_row(&[("Назад".to_string(), "menu:home".to_string())])
     )
 }
 
@@ -936,15 +917,24 @@ pub async fn handle_bot_message(
     }
     let lower = text.to_lowercase();
     if lower.starts_with("/start") || lower.starts_with("/menu") || lower.starts_with("/settings") {
-        let done = account
+        let (done, started) = account
             .store
             .lock()
             .ok()
-            .and_then(|store| store.get::<bool>("onboarding.done"))
-            .unwrap_or(false);
-        if !done {
+            .map(|store| {
+                (
+                    store.get::<bool>("onboarding.done").unwrap_or(false),
+                    store.get::<bool>("onboarding.started").unwrap_or(false),
+                )
+            })
+            .unwrap_or((false, false));
+        if lower.starts_with("/start") && !done && !started {
             start_onboarding(account).await;
         } else {
+            if let Ok(mut store) = account.store.lock() {
+                let _ = store.set("onboarding.done", &true);
+                let _ = store.save();
+            }
             send_bot_hub(account, api, chat_id).await;
         }
     }
@@ -1076,11 +1066,12 @@ pub async fn handle_callback(
     }
     if let Some(code) = data.strip_prefix("set:lang:") {
         let code = match code {
-            "ru" | "en" | "uk" => code.to_string(),
+            "ru" | "en" => code.to_string(),
             _ => account.lang().code().to_string(),
         };
         if let Ok(mut store) = account.store.lock() {
             let _ = store.set("settings.lang", &code);
+            let _ = store.set("onboarding.done", &true);
             let _ = store.save();
         }
         let html = account.sanitize_html(hub_html(account));
@@ -1092,6 +1083,7 @@ pub async fn handle_callback(
         let hours = hours_raw.parse::<u64>().unwrap_or(24).min(199);
         if let Ok(mut store) = account.store.lock() {
             let _ = store.set("backup.period_hours", &hours);
+            let _ = store.set("onboarding.done", &true);
             if hours > 0 {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1120,6 +1112,7 @@ pub async fn handle_callback(
             if let Ok(mut store) = account.store.lock() {
                 let _ = store.set("settings.prefix", &candidate);
                 store.remove("settings.prefixes");
+                let _ = store.set("onboarding.done", &true);
                 let _ = store.save();
             }
         }
@@ -1134,9 +1127,7 @@ pub async fn handle_callback(
         if data == "onb:step:lang" {
             let rows = rich_button_row(&[("Русский".to_string(), "onb:lang:ru".to_string())])
                 + "\n"
-                + &rich_button_row(&[("English".to_string(), "onb:lang:en".to_string())])
-                + "\n"
-                + &rich_button_row(&[("Українська".to_string(), "onb:lang:uk".to_string())]);
+                + &rich_button_row(&[("English".to_string(), "onb:lang:en".to_string())]);
             let html = format!(
                 "<h1>Выберите язык</h1>\n<p>Язык можно будет сменить позже командой <code>.setlang</code>.</p>\n{rows}"
             );

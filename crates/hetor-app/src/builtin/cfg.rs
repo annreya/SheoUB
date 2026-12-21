@@ -785,7 +785,7 @@ pub async fn handle_callback(
                 let _ = crate::builtin::lang::set_language(account, code);
                 crate::builtin::lang::saved_html(account.lang(), code)
             }
-            "uk" | "ua" | "de" | "ja" | "jp" | "leet" | "uwu" | "tiktok" | "neofit" => {
+            "de" | "ja" | "jp" | "leet" | "uwu" | "tiktok" | "neofit" => {
                 api.answer_callback(
                     cb_id,
                     &t(account.lang(), "hk.translations.incorrect_language"),

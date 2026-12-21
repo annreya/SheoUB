@@ -41,7 +41,7 @@ impl Module for TranslationsModule {
             .split_whitespace()
             .map(|token| token.to_lowercase())
             .collect();
-        let known = ["en", "ru", "uk", "de", "ja", "ua", "jp", "leet", "uwu", "tiktok", "neofit"];
+        let known = ["en", "ru", "de", "ja", "jp", "leet", "uwu", "tiktok", "neofit"];
         if tokens.iter().any(|token| !known.contains(&token.as_str())) {
             return ctx
                 .account
@@ -79,7 +79,6 @@ pub fn flag(code: &str) -> String {
     match code {
         "ru" => "".to_string(),
         "en" => "".to_string(),
-        "uk" | "ua" => "".to_string(),
         "de" => "".to_string(),
         "ja" | "jp" => "".to_string(),
         "leet" | "uwu" | "tiktok" | "neofit" => "".to_string(),
