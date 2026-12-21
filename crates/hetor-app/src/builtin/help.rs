@@ -394,19 +394,21 @@ fn render_home(
     let _ = page;
     if !core.is_empty() {
         html.push_str(&format!(
-            "<p><b>{} ({})</b></p>\n",
+            "<details><summary><b>{} ({})</b></summary>\n",
             esc(&hk(lang, "help", "rich_core")),
             core_total
         ));
         html.push_str(&render_module_table(&core, &prefix, scope, filter));
+        html.push_str("</details>\n");
     }
     if !loaded.is_empty() {
         html.push_str(&format!(
-            "<p><b>{} ({})</b></p>\n",
+            "<details><summary><b>{} ({})</b></summary>\n",
             esc(&hk(lang, "help", "rich_modules")),
             loaded_total
         ));
         html.push_str(&render_module_table(&loaded, &prefix, scope, filter));
+        html.push_str("</details>\n");
     }
     if core.is_empty() && loaded.is_empty() {
         html.push_str(&format!(
