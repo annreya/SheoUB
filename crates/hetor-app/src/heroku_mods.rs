@@ -7,10 +7,14 @@
 //! compatibility shim (`heroku_runtime/`) that talks back to the Rust side and reuses the
 //! already authorized account session — no new Telegram session is ever created.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
 use grammers_tl_types as tl;
 use serde_json::{Value, json};
@@ -31,6 +35,7 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ("herokutl/__init__.py", include_str!("heroku_runtime/herokutl/__init__.py")),
     ("herokutl/errors.py", include_str!("heroku_runtime/herokutl/errors.py")),
     ("herokutl/types.py", include_str!("heroku_runtime/herokutl/types.py")),
+    ("herokutl/utils.py", include_str!("heroku_runtime/herokutl/utils.py")),
     ("herokutl/functions/__init__.py", include_str!("heroku_runtime/herokutl/functions/__init__.py")),
     ("herokutl/functions/channels.py", include_str!("heroku_runtime/herokutl/functions/channels.py")),
     ("herokutl/functions/account.py", include_str!("heroku_runtime/herokutl/functions/account.py")),
@@ -259,11 +264,18 @@ pub fn parse_module(source: &str, path: &Path) -> Option<HModule> {
                         .take_while(|c| c.is_alphanumeric() || *c == '_')
                         .collect();
                     if !fn_name.is_empty() {
-                        let command_name = fn_name
-                            .strip_suffix("cmd")
-                            .filter(|name| !name.is_empty())
-                            .unwrap_or(fn_name.as_str())
-                            .to_string();
+                        let explicit_name = kwarg_string(&decorator, "name")
+                            .or_else(|| kwarg_string(&decorator, "command"))
+                            .filter(|name| !name.trim().is_empty());
+                        let command_name = explicit_name
+                            .map(|name| name.trim().to_string())
+                            .unwrap_or_else(|| {
+                                fn_name
+                                    .strip_suffix("cmd")
+                                    .filter(|name| !name.is_empty())
+                                    .unwrap_or(fn_name.as_str())
+                                    .to_string()
+                            });
                         let mut doc = String::new();
                         let mut look = def_index + 1;
                         while look < lines.len() {
@@ -558,6 +570,7 @@ fn kwarg_list(decorator: &str, key: &str) -> Vec<String> {
 }
 
 /// Parameters of a single command invocation forwarded to the Python host.
+#[derive(Clone)]
 pub struct HerokuEvent {
     pub peer: PeerRef,
     pub invoked: String,
@@ -1164,7 +1177,7 @@ fn build_inline_html(
     text: &str,
     buttons: &Value,
 ) -> Result<String, CallError> {
-    let body = hetor_core::util::escape_html(text).replace('\n', "<br>");
+    let body = account.sanitize_html(text.to_string()).replace('\n', "<br>");
     let mut html = format!("<p>{body}</p>\n");
     if let Some(rows) = buttons.as_array() {
         for row in rows {
@@ -1180,6 +1193,10 @@ fn build_inline_html(
                     }
                     continue;
                 }
+                if matches!(kind, "close" | "delete" | "close_notify") {
+                    pairs.push((if label.is_empty() { "Закрыть".to_string() } else { label }, "m:close".to_string()));
+                    continue;
+                }
                 if kind == "action" {
                     let action = cell.get("action").and_then(Value::as_str).unwrap_or("");
                     if action == "url" {
@@ -1187,7 +1204,7 @@ fn build_inline_html(
                             urls.push((label, url.to_string()));
                         }
                     } else if matches!(action, "close" | "delete" | "close_notify") {
-                        pairs.push((label, "m:close".to_string()));
+                        pairs.push((if label.is_empty() { "Закрыть".to_string() } else { label }, "m:close".to_string()));
                     }
                     continue;
                 }
@@ -1281,6 +1298,7 @@ fn inline_result_to_json(raw: &tl::enums::BotInlineResult) -> Value {
             result["document"] = document_to_json(doc);
         }
     }
+    result["type"] = json!("article");
     result["send_message"] = match &send {
         tl::enums::BotInlineMessage::MediaAuto(m) => json!({"_": "BotInlineMessageMediaAuto", "message": m.message}),
         tl::enums::BotInlineMessage::Text(m) => json!({"_": "BotInlineMessageText", "message": m.message}),
@@ -1370,6 +1388,22 @@ fn hex_decode(value: &str) -> Vec<u8> {
     out
 }
 
+fn chat_message_to_json(
+    message: &grammers_client::message::Message,
+    chat_id: i64,
+    is_private: bool,
+) -> Value {
+    json!({
+        "id": message.id(),
+        "chat_id": chat_id,
+        "sender_id": hetor_tl::sender_user_id(message).unwrap_or(0),
+        "text": hetor_tl::message_text(message),
+        "reply_to": hetor_tl::reply_to_message_id(message),
+        "is_private": is_private,
+        "out": hetor_tl::is_outgoing(message),
+    })
+}
+
 async fn handle_call(
     account: &Arc<AccountRuntime>,
     module: &HModule,
@@ -1379,6 +1413,48 @@ async fn handle_call(
 ) -> Result<Value, CallError> {
     match method {
         "get_entity" | "resolve_username" => get_entity_call(account, params).await,
+        "get_me" => {
+            let user = &account.user;
+            Ok(json!({
+                "_": "User",
+                "id": user.id,
+                "username": user.username,
+                "first_name": user.first_name,
+                "last_name": user.last_name,
+                "phone": user.phone,
+                "premium": user.premium,
+            }))
+        }
+        "get_messages" => {
+            let chat_id = params
+                .get("chat_id")
+                .and_then(Value::as_i64)
+                .unwrap_or(event.chat_id);
+            let peer = peer_for_chat(account, event, chat_id).await?;
+            let is_private = chat_id > 0;
+            let mut out: Vec<Value> = Vec::new();
+            if let Some(ids) = params.get("ids").and_then(Value::as_array) {
+                for id in ids.iter().filter_map(Value::as_i64).take(100) {
+                    if let Some(message) = account.fetch_message(peer, id as i32).await {
+                        out.push(chat_message_to_json(&message, chat_id, is_private));
+                    }
+                }
+            } else {
+                let limit = params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, 100) as usize;
+                let mut iter = account.tg.client.iter_messages(peer).limit(limit);
+                while let Ok(Some(message)) = iter.next().await {
+                    out.push(chat_message_to_json(&message, chat_id, is_private));
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            Ok(Value::Array(out))
+        }
         "rpc" => rpc_call(account, params).await,
         "inline_query" => {
             let bot_username = params.get("bot").and_then(Value::as_str).unwrap_or("").trim().trim_start_matches('@').to_string();
@@ -1414,6 +1490,30 @@ async fn handle_call(
             let document = params.get("document").cloned().unwrap_or(Value::Null);
             let caption = params.get("caption").and_then(Value::as_str).unwrap_or("").to_string();
             let reply_to = params.get("reply_to").and_then(Value::as_i64).map(|v| v as i32);
+            if document.is_null() {
+                let buttons = params.get("buttons").cloned().unwrap_or_else(|| json!([]));
+                if buttons.as_array().map(|rows| !rows.is_empty()).unwrap_or(false) {
+                    let html = build_inline_html(account, module, event, &caption, &buttons)?;
+                    let plain = hetor_core::util::html_to_plain(&caption);
+                    let title = plain.lines().next().unwrap_or("hetor").chars().take(80).collect::<String>();
+                    let desc = plain.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
+                    if crate::inline_panel::send_article(account, peer, chat_id, &title, &desc, html)
+                        .await
+                        .is_ok()
+                    {
+                        return Ok(json!({"id": 0, "chat_id": chat_id, "text": caption}));
+                    }
+                }
+                let sent = if caption.contains('<') && caption.contains('>') {
+                    let html = account.sanitize_html(caption.clone());
+                    account.tg.send_html(peer, html, reply_to, false).await
+                } else {
+                    let text = account.sanitize_text(caption.clone());
+                    account.tg.send_text(peer, text, reply_to, false).await
+                }
+                .map_err(|err| CallError::rpc(err.to_string()))?;
+                return Ok(json!({"id": sent.id(), "chat_id": chat_id, "text": caption}));
+            }
             if let Some(doc) = document.as_object() {
                 let sent = send_document_by_ref(account, peer, doc, caption, reply_to).await?;
                 return Ok(sent);
@@ -1466,15 +1566,19 @@ async fn handle_call(
         }
         "inline_delete" => {
             if let Some(api) = event.api.as_ref() {
-                let msg_id = if event.message_id > 0 { Some(event.message_id as i64) } else { None };
-                let _ = crate::builtin::help::edit_panel(
-                    api,
-                    event.inline_message_id.as_deref(),
-                    Some(event.chat_id),
-                    msg_id,
-                    "<p>Сообщение закрыто</p>",
-                )
-                .await;
+                if event.inline_message_id.is_none() && event.message_id > 0 {
+                    api.delete_message(event.chat_id, event.message_id as i64).await;
+                } else {
+                    let msg_id = if event.message_id > 0 { Some(event.message_id as i64) } else { None };
+                    let _ = crate::builtin::help::edit_panel(
+                        api,
+                        event.inline_message_id.as_deref(),
+                        Some(event.chat_id),
+                        msg_id,
+                        "<p>Сообщение закрыто</p>",
+                    )
+                    .await;
+                }
             }
             Ok(json!(true))
         }
@@ -1486,6 +1590,20 @@ async fn handle_call(
                 .get("reply_to")
                 .and_then(Value::as_i64)
                 .map(|value| value as i32);
+            if let Some(buttons) = params.get("buttons") {
+                if buttons.as_array().map(|rows| !rows.is_empty()).unwrap_or(false) {
+                    let html = build_inline_html(account, module, event, raw_text, buttons)?;
+                    let plain = hetor_core::util::html_to_plain(raw_text);
+                    let title = plain.lines().next().unwrap_or("hetor").chars().take(80).collect::<String>();
+                    let desc = plain.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
+                    if crate::inline_panel::send_article(account, peer, chat_id, &title, &desc, html)
+                        .await
+                        .is_ok()
+                    {
+                        return Ok(json!({"id": 0, "chat_id": chat_id, "text": raw_text}));
+                    }
+                }
+            }
             let looks_like_html = raw_text.contains('<') && raw_text.contains('>');
             let sent = if looks_like_html {
                 let html = account.sanitize_html(raw_text.to_string());
@@ -1517,6 +1635,25 @@ async fn handle_call(
             let peer = peer_for_chat(account, event, chat_id).await?;
             let raw_text = params.get("text").and_then(Value::as_str).unwrap_or("");
             let target_id = message_id as i32;
+            if event.cb_id.is_some() {
+                if let Some(buttons) = params.get("buttons") {
+                    if buttons.as_array().map(|rows| !rows.is_empty()).unwrap_or(false) {
+                        let html = build_inline_html(account, module, event, raw_text, buttons)?;
+                        if let Some(api) = event.api.as_ref() {
+                            crate::builtin::help::edit_panel(
+                                api,
+                                event.inline_message_id.as_deref(),
+                                Some(chat_id),
+                                Some(message_id),
+                                &html,
+                            )
+                            .await
+                            .map_err(|err| CallError::rpc(err.to_string()))?;
+                            return Ok(json!({"id": message_id, "text": raw_text}));
+                        }
+                    }
+                }
+            }
             let looks_like_html = raw_text.contains('<') && raw_text.contains('>');
             let edit_result = if looks_like_html {
                 let html = account.sanitize_html(raw_text.to_string());
@@ -1574,6 +1711,236 @@ async fn handle_call(
             "метод {other} не поддерживается мостом hetor"
         ))),
     }
+}
+
+struct HostSession {
+    stdin: Arc<AsyncMutex<tokio::process::ChildStdin>>,
+    pending: Arc<std::sync::Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+    context: Arc<std::sync::Mutex<Option<(HModule, HerokuEvent)>>>,
+    event_lock: AsyncMutex<()>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl HostSession {
+    async fn call(
+        &self,
+        payload: &Value,
+        module: &HModule,
+        event: &HerokuEvent,
+        timeout: Duration,
+    ) -> anyhow::Result<Value> {
+        let _guard = self.event_lock.lock().await;
+        if !self.alive.load(Ordering::SeqCst) {
+            anyhow::bail!("Python-хост модуля уже остановлен");
+        }
+        if let Ok(mut guard) = self.context.lock() {
+            *guard = Some((module.clone(), event.clone()));
+        }
+        let req_id = format!("r{}", SESSION_REQ_ID.fetch_add(1, Ordering::Relaxed));
+        let mut payload = payload.clone();
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("persistent".into(), json!(true));
+            object.insert("req_id".into(), json!(req_id));
+        }
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut map) = self.pending.lock() {
+            map.insert(req_id.clone(), tx);
+        }
+        let line = format!("{payload}\n");
+        {
+            let mut stdin = self.stdin.lock().await;
+            if let Err(err) = stdin.write_all(line.as_bytes()).await {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&req_id);
+                }
+                anyhow::bail!("не удалось отправить команду Python-хосту: {err}");
+            }
+            if let Err(err) = stdin.flush().await {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&req_id);
+                }
+                anyhow::bail!("не удалось отправить команду Python-хосту: {err}");
+            }
+        }
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(_)) => anyhow::bail!("Python-хост модуля завершился без ответа"),
+            Err(_) => {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&req_id);
+                }
+                anyhow::bail!("Python-модуль не ответил вовремя")
+            }
+        }
+    }
+}
+
+static SESSION_REQ_ID: AtomicU64 = AtomicU64::new(1);
+static HOST_SESSIONS: OnceLock<AsyncMutex<HashMap<i64, Arc<HostSession>>>> = OnceLock::new();
+
+fn host_sessions() -> &'static AsyncMutex<HashMap<i64, Arc<HostSession>>> {
+    HOST_SESSIONS.get_or_init(|| AsyncMutex::new(HashMap::new()))
+}
+
+async fn send_host_response(
+    stdin: &Arc<AsyncMutex<tokio::process::ChildStdin>>,
+    value: Value,
+) -> bool {
+    let line = format!("{value}\n");
+    let mut guard = stdin.lock().await;
+    if guard.write_all(line.as_bytes()).await.is_err() {
+        return false;
+    }
+    guard.flush().await.is_ok()
+}
+
+async fn host_session_reader(
+    account: Arc<AccountRuntime>,
+    stdout: tokio::process::ChildStdout,
+    stderr: tokio::process::ChildStderr,
+    stdin: Arc<AsyncMutex<tokio::process::ChildStdin>>,
+    pending: Arc<std::sync::Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+    context: Arc<std::sync::Mutex<Option<(HModule, HerokuEvent)>>>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+) {
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            let trimmed = line.trim_end();
+            if !trimmed.is_empty() {
+                debug!("module host stderr: {trimmed}");
+            }
+        }
+    });
+    let mut reader = BufReader::new(stdout).lines();
+    loop {
+        let line = match reader.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(err) => {
+                debug!("module host stdout read failed: {err}");
+                break;
+            }
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            debug!("module host output: {trimmed}");
+            continue;
+        };
+        match value.get("type").and_then(Value::as_str).unwrap_or("") {
+            "call" => {
+                let id = value.get("id").cloned().unwrap_or(Value::Null);
+                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+                let params = value.get("params").cloned().unwrap_or(Value::Null);
+                let current = context
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.clone());
+                let response = if let Some((module, event)) = current {
+                    match handle_call(&account, &module, &event, method, &params).await {
+                        Ok(result) => json!({"id": id, "ok": true, "result": result}),
+                        Err(err) => json!({"id": id, "ok": false, "error": err.to_json()}),
+                    }
+                } else {
+                    let err = CallError::rpc("у модуля нет активного события для вызова");
+                    json!({"id": id, "ok": false, "error": err.to_json()})
+                };
+                if !send_host_response(&stdin, response).await {
+                    break;
+                }
+            }
+            "log" => {
+                let level = value
+                    .get("level")
+                    .and_then(Value::as_str)
+                    .unwrap_or("INFO")
+                    .to_ascii_uppercase();
+                let message = value.get("message").and_then(Value::as_str).unwrap_or("");
+                match level.as_str() {
+                    "ERROR" | "CRITICAL" | "WARNING" => warn!("module host {message}"),
+                    "DEBUG" => debug!("module host {message}"),
+                    _ => info!("module host {message}"),
+                }
+            }
+            "final" => {
+                let req_id = value
+                    .get("req_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if let Some(req_id) = req_id {
+                    let sender = pending
+                        .lock()
+                        .ok()
+                        .and_then(|mut map| map.remove(&req_id));
+                    if let Some(sender) = sender {
+                        let _ = sender.send(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    alive.store(false, Ordering::SeqCst);
+    if let Ok(mut map) = pending.lock() {
+        map.clear();
+    }
+}
+
+async fn session_for(
+    account: &Arc<AccountRuntime>,
+    python: &Path,
+    host: &Path,
+) -> anyhow::Result<Arc<HostSession>> {
+    let mut sessions = host_sessions().lock().await;
+    if let Some(session) = sessions.get(&account.id) {
+        if session.alive.load(Ordering::SeqCst) {
+            return Ok(Arc::clone(session));
+        }
+    }
+    let mut child = tokio::process::Command::new(python)
+        .env("GIT_PYTHON_REFRESH", "quiet")
+        .arg(host)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("cannot open Python stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("cannot open Python stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("cannot open Python stderr"))?;
+    let stdin = Arc::new(AsyncMutex::new(stdin));
+    let pending = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let context = Arc::new(std::sync::Mutex::new(None));
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let session = Arc::new(HostSession {
+        stdin: Arc::clone(&stdin),
+        pending: Arc::clone(&pending),
+        context: Arc::clone(&context),
+        event_lock: AsyncMutex::new(()),
+        alive: Arc::clone(&alive),
+    });
+    tokio::spawn(host_session_reader(
+        Arc::clone(account),
+        stdout,
+        stderr,
+        stdin,
+        pending,
+        context,
+        alive,
+    ));
+    sessions.insert(account.id, Arc::clone(&session));
+    Ok(session)
 }
 
 /// Executes a command of a Heroku module through the Python compatibility host.
@@ -1655,121 +2022,16 @@ pub async fn execute(
         "reply_message": reply_message,
     });
 
-    let mut child = tokio::process::Command::new(python)
-        .env("GIT_PYTHON_REFRESH", "quiet")
-        .arg(&host)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("cannot open Python stdin"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("cannot open Python stdout"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("cannot open Python stderr"))?;
-
-    stdin
-        .write_all(format!("{payload}\n").as_bytes())
-        .await?;
-    stdin.flush().await?;
-
-    let stem_for_log = module.stem.clone();
-    let stderr_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr).lines();
-        let mut collected = String::new();
-        while let Ok(Some(line)) = reader.next_line().await {
-            let trimmed = line.trim_end();
-            if trimmed.is_empty() {
-                continue;
-            }
-            debug!("module[{stem_for_log}] {trimmed}");
-            collected.push_str(trimmed);
-            collected.push('\n');
-            if collected.len() > 12000 {
-                let cut = collected.len() - 12000;
-                let cut = cut.min(collected.len());
-                let cut = collected[cut..].find('\n').map(|idx| cut + idx + 1).unwrap_or(cut);
-                collected.drain(..cut);
-            }
-        }
-        collected
-    });
-
-    let mut reader = BufReader::new(stdout).lines();
-    let mut final_response: Option<Value> = None;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(900);
-    loop {
-        let line = match tokio::time::timeout_at(deadline, reader.next_line()).await {
-            Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) => break,
-            Ok(Err(err)) => {
-                warn!("module[{}] stdout read failed: {err}", module.stem);
-                break;
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                anyhow::bail!("Python-модуль не ответил вовремя");
-            }
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            debug!("module[{}] {trimmed}", module.stem);
-            continue;
-        };
-        match value.get("type").and_then(Value::as_str).unwrap_or("") {
-            "call" => {
-                let id = value.get("id").cloned().unwrap_or(Value::Null);
-                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
-                let params = value.get("params").cloned().unwrap_or(Value::Null);
-                let response = match handle_call(account, module, event, method, &params).await {
-                    Ok(result) => json!({"id": id, "ok": true, "result": result}),
-                    Err(err) => json!({"id": id, "ok": false, "error": err.to_json()}),
-                };
-                let line = format!("{response}\n");
-                if stdin.write_all(line.as_bytes()).await.is_err() {
-                    break;
-                }
-                let _ = stdin.flush().await;
-            }
-            "log" => {
-                let level = value
-                    .get("level")
-                    .and_then(Value::as_str)
-                    .unwrap_or("INFO")
-                    .to_ascii_uppercase();
-                let message = value.get("message").and_then(Value::as_str).unwrap_or("");
-                let text = format!("module[{}] {message}", module.stem);
-                match level.as_str() {
-                    "ERROR" | "CRITICAL" => warn!("{text}"),
-                    "WARNING" => warn!("{text}"),
-                    "DEBUG" => debug!("{text}"),
-                    _ => info!("{text}"),
-                }
-            }
-            "final" => {
-                final_response = Some(value);
-            }
-            _ => {}
+    let session = session_for(account, &python, &host).await?;
+    let result = session
+        .call(&payload, module, event, Duration::from_secs(900))
+        .await;
+    if event.cb_id.is_some() {
+        if let Some(api) = event.api.as_ref() {
+            api.answer_callback(event.cb_id.as_deref().unwrap_or(""), "", false).await;
         }
     }
-    drop(stdin);
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-    let stderr_text = stderr_task.await.unwrap_or_default();
-
-    let Some(response) = final_response else {
-        let detail = truncate(stderr_text.trim(), 400);
-        anyhow::bail!("Python-хост модуля завершился без ответа{}", if detail.is_empty() { String::new() } else { format!(": {detail}") });
-    };
+    let response = result?;
 
     if let Some(db) = response.get("db").and_then(Value::as_object) {
         let mut store = account
@@ -1879,71 +2141,12 @@ pub async fn execute_callback(
             "cb_id": cb_id,
         },
     });
-    let mut child = tokio::process::Command::new(python)
-        .env("GIT_PYTHON_REFRESH", "quiet")
-        .arg(&host)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("cannot open Python stdin"))?;
-    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("cannot open Python stdout"))?;
-    let stderr = child.stderr.take().ok_or_else(|| anyhow::anyhow!("cannot open Python stderr"))?;
-    stdin.write_all(format!("{host_payload}\n").as_bytes()).await?;
-    stdin.flush().await?;
-    let stderr_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr).lines();
-        let mut collected = String::new();
-        while let Ok(Some(line)) = reader.next_line().await {
-            let trimmed = line.trim_end();
-            if !trimmed.is_empty() {
-                collected.push_str(trimmed);
-                collected.push('\n');
-                if collected.len() > 8000 {
-                    collected.drain(..collected.len() - 8000);
-                }
-            }
-        }
-        collected
-    });
-    let mut reader = BufReader::new(stdout).lines();
-    let mut final_response: Option<Value> = None;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
-    loop {
-        let line = match tokio::time::timeout_at(deadline, reader.next_line()).await {
-            Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) => break,
-            Ok(Err(err)) => { warn!("callback stdout read failed: {err}"); break; }
-            Err(_) => { let _ = child.kill().await; anyhow::bail!("callback host timed out"); }
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() { continue; }
-        let Ok(value) = serde_json::from_str::<Value>(trimmed) else { continue; };
-        match value.get("type").and_then(Value::as_str).unwrap_or("") {
-            "call" => {
-                let id = value.get("id").cloned().unwrap_or(Value::Null);
-                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
-                let params = value.get("params").cloned().unwrap_or(Value::Null);
-                let response = match handle_call(account, &module, &event, method, &params).await {
-                    Ok(result) => json!({"id": id, "ok": true, "result": result}),
-                    Err(err) => json!({"id": id, "ok": false, "error": err.to_json()}),
-                };
-                let line = format!("{response}\n");
-                if stdin.write_all(line.as_bytes()).await.is_err() { break; }
-                let _ = stdin.flush().await;
-            }
-            "final" => final_response = Some(value),
-            _ => {}
-        }
-    }
-    drop(stdin);
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-    let stderr_text = stderr_task.await.unwrap_or_default();
+    let session = session_for(account, &python, &host).await?;
+    let response = session
+        .call(&host_payload, &module, &event, Duration::from_secs(120))
+        .await;
     api.answer_callback(cb_id, "", false).await;
-    let Some(response) = final_response else {
-        let detail = truncate(stderr_text.trim(), 400);
-        anyhow::bail!("callback host finished without response{}", if detail.is_empty() { String::new() } else { format!(": {detail}") });
-    };
+    let response = response?;
     if let Some(db) = response.get("db").and_then(Value::as_object) {
         if let Ok(mut store) = account.store.lock() {
             for (key, value) in db {

@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import traceback
 
 sys.dont_write_bytecode = True
@@ -35,8 +36,57 @@ sys.modules.setdefault("telethon.errors", herokutl.errors)
 sys.modules.setdefault("telethon.tl", herokutl.tl)
 sys.modules.setdefault("telethon.tl.types", herokutl.tl.types)
 sys.modules.setdefault("telethon.tl.functions", herokutl.tl.functions)
+sys.modules.setdefault("telethon.utils", herokutl.utils)
+sys.modules.setdefault("telethon.errors.rpcerrorlist", herokutl.errors)
+sys.modules.setdefault("telethon.errors.common", herokutl.errors)
 sys.modules.setdefault("hikkatl", herokutl)
+sys.modules.setdefault("hikkatl.utils", herokutl.utils)
 sys.modules.setdefault("hikka", heroku)
+
+
+def _install_compat_modules():
+    import types as pytypes
+
+    custom = pytypes.ModuleType("telethon.tl.custom")
+    custom.__path__ = []
+    custom.Message = types.Message
+    custom.MessageReplyHeader = types._ReplyHeader
+    sys.modules.setdefault("telethon.tl.custom", custom)
+    sys.modules.setdefault("herokutl.tl.custom", custom)
+    herokutl.tl.custom = custom
+    custom_message = pytypes.ModuleType("telethon.tl.custom.message")
+    custom_message.Message = types.Message
+    custom_message.MessageReplyHeader = types._ReplyHeader
+    sys.modules.setdefault("telethon.tl.custom.message", custom_message)
+    sys.modules.setdefault("herokutl.tl.custom.message", custom_message)
+    custom.message = custom_message
+
+    rpcerrorlist = pytypes.ModuleType("herokutl.errors.rpcerrorlist")
+    rpcerrorlist.__getattr__ = lambda name: getattr(herokutl.errors, name)
+    sys.modules["herokutl.errors.rpcerrorlist"] = rpcerrorlist
+    sys.modules["telethon.errors.rpcerrorlist"] = rpcerrorlist
+    herokutl.errors.rpcerrorlist = rpcerrorlist
+    common = pytypes.ModuleType("herokutl.errors.common")
+    common.RpcError = herokutl.errors.RpcError
+    sys.modules["herokutl.errors.common"] = common
+    sys.modules["telethon.errors.common"] = common
+    herokutl.errors.common = common
+
+    extensions = pytypes.ModuleType("telethon.extensions")
+    extensions.__path__ = []
+    html_ext = pytypes.ModuleType("telethon.extensions.html")
+    html_ext.escape = lambda text, *a, **k: utils.escape_html(text)
+    html_ext.unescape = lambda text, *a, **k: utils.html_to_plain(text)
+    html_ext.html_to_plain = utils.html_to_plain
+    sys.modules.setdefault("telethon.extensions", extensions)
+    sys.modules.setdefault("telethon.extensions.html", html_ext)
+    extensions.html = html_ext
+
+    sync = pytypes.ModuleType("telethon.sync")
+    sys.modules.setdefault("telethon.sync", sync)
+
+
+_install_compat_modules()
 
 
 class _GenericRequest(herokutl.types.Request):
@@ -216,6 +266,23 @@ class ClientStub:
     def __init__(self, account_id=0):
         self.tg_id = account_id
         self.loop = None
+        self._me = None
+
+    async def _chat_id(self, entity):
+        if entity is None:
+            return 0
+        if isinstance(entity, bool):
+            return int(entity)
+        if isinstance(entity, (int, float)):
+            return int(entity)
+        if isinstance(entity, str):
+            text = entity.strip()
+            try:
+                return int(text)
+            except Exception:
+                resolved = await self.get_entity(text)
+                return utils.get_peer_id(resolved)
+        return utils.get_peer_id(entity)
 
     async def get_entity(self, *args, **kwargs):
         if args:
@@ -233,22 +300,49 @@ class ClientStub:
             if username.startswith("t.me/"):
                 username = username[len("t.me/") :]
             username = username.strip("/").split("/")[0]
-            return await asyncio.to_thread(
-                utils.bridge_call, "get_entity", {"username": username}
-            )
+            if username:
+                result = await asyncio.to_thread(
+                    utils.bridge_call, "get_entity", {"username": username}
+                )
+                if result is not None:
+                    return result
         try:
             entity_id = int(target)
         except Exception:
             entity_id = 0
         if entity_id != 0:
-            return await asyncio.to_thread(
+            result = await asyncio.to_thread(
                 utils.bridge_call, "get_entity", {"id": entity_id}
             )
-        return types.Entity(id=0, title=str(entity_id), first_name="", username="")
+            if result is not None:
+                return result
+        return types.Entity(id=0, title=str(target), first_name="", username="")
+
+    async def get_input_entity(self, peer):
+        return await self.get_entity(peer)
+
+    async def get_me(self):
+        if self._me is not None:
+            return self._me
+        result = None
+        try:
+            result = await asyncio.to_thread(utils.bridge_call, "get_me", {})
+        except Exception:
+            result = None
+        if result is None:
+            from herokutl import types as hk_types
+
+            result = hk_types.User(id=self.tg_id, username="", first_name="")
+        self._me = result
+        return result
 
     async def send_message(self, entity, text="", **kwargs):
-        chat_id = int(getattr(entity, "id", entity) or 0)
+        if kwargs.get("file") is not None and not text:
+            return await self.send_file(entity, kwargs.get("file"), **{k: v for k, v in kwargs.items() if k != "file"})
+        chat_id = await self._chat_id(entity)
         reply_to = kwargs.get("reply_to")
+        if reply_to is not None and hasattr(reply_to, "id"):
+            reply_to = reply_to.id
         raw = "" if text is None else str(text)
         result = await asyncio.to_thread(
             utils.bridge_call,
@@ -266,12 +360,14 @@ class ClientStub:
             "sender_id": 0,
             "text": raw,
             "is_private": chat_id > 0,
+            "client": self,
         })
-        sent.client = self
         return sent
 
     async def send_file(self, entity, file=None, **kwargs):
-        chat_id = int(getattr(entity, "id", entity) or 0)
+        if file is None:
+            return await self.send_message(entity, kwargs.get("caption") or "", **kwargs)
+        chat_id = await self._chat_id(entity)
         docs = list(file) if isinstance(file, (list, tuple)) else [file]
         last = None
         for doc in docs:
@@ -279,6 +375,8 @@ class ClientStub:
                 continue
             payload = utils.serialize_document(doc)
             reply_to = kwargs.get("reply_to")
+            if reply_to is not None and hasattr(reply_to, "id"):
+                reply_to = reply_to.id
             result = await asyncio.to_thread(
                 utils.bridge_call,
                 "send_file",
@@ -295,34 +393,157 @@ class ClientStub:
                 "sender_id": 0,
                 "text": "",
                 "is_private": chat_id > 0,
+                "client": self,
             })
-            last.client = self
         if last is None:
-            return await self.send_message(entity, "", **kwargs)
+            return await self.send_message(entity, kwargs.get("caption") or "", **kwargs)
         return last
 
-    async def inline_query(self, bot, query, **kwargs):
+    async def edit_message(self, entity, message=None, text=None, reply_markup=None, **kwargs):
+        if isinstance(entity, types.Message):
+            target = entity
+            if text is None and isinstance(message, str):
+                text, message = message, None
+            message_id = target.id
+            chat_id = target.chat_id
+        else:
+            if isinstance(message, types.Message):
+                message_id = message.id
+                if text is None:
+                    text = kwargs.get("message")
+            elif isinstance(message, (int, float)):
+                message_id = int(message)
+            elif message is None:
+                message_id = int(kwargs.get("message_id") or 0)
+            else:
+                message_id = int(getattr(message, "id", 0) or 0)
+            chat_id = await self._chat_id(entity)
+        if text is None:
+            text = kwargs.get("message") or ""
+        result = await asyncio.to_thread(
+            utils.bridge_call,
+            "edit_message",
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": str(text),
+                "buttons": utils.serialize_buttons(reply_markup),
+            },
+        )
+        return types.Message({
+            "id": message_id,
+            "chat_id": chat_id,
+            "text": str(text),
+            "is_private": chat_id > 0,
+            "client": self,
+        })
+
+    async def inline_query(self, bot, query, offset=None, **kwargs):
         payload = {
             "bot": str(bot or "").lstrip("@"),
             "query": "" if query is None else str(query),
-            "limit": 50,
+            "limit": int(kwargs.get("limit") or 50),
+            "peer_id": int(kwargs.get("peer_id") or 0) or None,
         }
         result = await asyncio.to_thread(utils.bridge_call, "inline_query", payload)
         return list(result) if isinstance(result, (list, tuple)) else []
 
-    async def get_messages(self, *args, **kwargs):
-        raise RuntimeError("client.get_messages is not supported by hetor's Python host yet")
+    async def get_messages(self, entity=None, limit=20, ids=None, **kwargs):
+        if isinstance(entity, types.Message):
+            entity = entity.chat_id
+        if entity is None:
+            ctx = utils._ctx()
+            msg = getattr(ctx, "message", None) if ctx is not None else None
+            entity = getattr(msg, "chat_id", 0) if msg is not None else 0
+        chat_id = await self._chat_id(entity)
+        if isinstance(ids, (int, float)):
+            ids = [int(ids)]
+        elif ids is not None and not isinstance(ids, (list, tuple)):
+            ids = [int(ids)]
+        payload = {
+            "chat_id": chat_id,
+            "limit": int(limit or 20),
+        }
+        if ids is not None:
+            payload["ids"] = [int(item) for item in ids]
+        raw = await asyncio.to_thread(utils.bridge_call, "get_messages", payload)
+        items = list(raw) if isinstance(raw, (list, tuple)) else []
+        messages = []
+        for item in items:
+            if isinstance(item, types.Message):
+                messages.append(item)
+                continue
+            data = item.__dict__ if hasattr(item, "__dict__") else {}
+            data = dict(data)
+            data.setdefault("client", self)
+            data["is_private"] = chat_id > 0
+            data["chat_id"] = data.get("chat_id") or chat_id
+            messages.append(types.Message(data))
+        if ids is not None and len(messages) == 1 and isinstance(ids, list) and len(ids) == 1:
+            return messages[0]
+        if not isinstance(limit, int) and limit is not None:
+            return messages
+        return messages
+
+    async def iter_messages(self, entity=None, limit=100, **kwargs):
+        messages = await self.get_messages(entity, limit=limit or 100, **kwargs)
+        if not isinstance(messages, list):
+            messages = [messages] if messages is not None else []
+        for message in messages:
+            yield message
+
+    async def forward_messages(self, entity, message_ids, from_peer=None, **kwargs):
+        ids = [message_ids] if isinstance(message_ids, (int, float)) else list(message_ids)
+        source = from_peer
+        if source is None:
+            ctx = utils._ctx()
+            msg = getattr(ctx, "message", None) if ctx is not None else None
+            source = getattr(msg, "chat_id", 0) if msg is not None else 0
+        chat_id = await self._chat_id(entity)
+        result = []
+        for message_id in ids:
+            fetched = await self.get_messages(source, limit=1, ids=[int(message_id)])
+            text = getattr(fetched, "text", "") if fetched is not None else ""
+            sent = await self.send_message(chat_id, text)
+            result.append(sent)
+        return result
 
     async def delete_messages(self, entity, message_ids, **kwargs):
+        if isinstance(entity, types.Message):
+            entity = entity.chat_id
         ids = message_ids if isinstance(message_ids, (list, tuple)) else [message_ids]
-        chat_id = int(getattr(entity, "id", entity) or 0)
+        chat_id = await self._chat_id(entity)
         for message_id in ids:
+            if hasattr(message_id, "id"):
+                message_id = message_id.id
             await asyncio.to_thread(
                 utils.bridge_call,
                 "delete_message",
                 {"chat_id": chat_id, "message_id": int(message_id)},
             )
-        return 0
+        return len(ids)
+
+    async def download_media(self, *args, **kwargs):
+        return None
+
+    async def upload_file(self, file=None, **kwargs):
+        return file
+
+    async def pin_message(self, entity, message=None, **kwargs):
+        return None
+
+    async def unpin_message(self, entity, message=None, **kwargs):
+        return None
+
+    async def get_participants(self, entity, *args, **kwargs):
+        return []
+
+    async def get_dialogs(self, *args, **kwargs):
+        return []
+
+    async def iter_dialogs(self, *args, **kwargs):
+        if False:
+            yield None
 
     async def disconnect(self):
         return None
@@ -330,21 +551,71 @@ class ClientStub:
     async def connect(self):
         return None
 
+    async def is_user_authorized(self):
+        return True
+
     def is_connected(self):
         return True
 
-    def __call__(self, request, *args, **kwargs):
-        name = getattr(request, "name", None)
-        args_data = getattr(request, "args", None)
-        if not name:
-            raise RuntimeError(
-                "unsupported client call: only compatibility request shims are available"
-            )
+    async def _dispatch_request(self, request, *args, **kwargs):
+        name = getattr(request, "name", None) or ""
+        args_data = getattr(request, "args", None) or {}
         if hasattr(request, "to_payload"):
             payload = request.to_payload()
             name = payload.get("name") or name
             args_data = payload.get("args") or args_data or {}
-        return asyncio.to_thread(utils.bridge_call, "rpc", {"name": name, "args": args_data or {}})
+        if not name:
+            raise RuntimeError("unsupported client call: request has no TL name")
+        if not isinstance(args_data, dict):
+            args_data = {"args": args_data}
+        short = name.split(".")[-1]
+        if short in ("SendMessage", "SendMessageRequest"):
+            return await self.send_message(
+                args_data.get("peer") or args_data.get("entity") or args_data.get("chat_id"),
+                args_data.get("message") or args_data.get("text") or "",
+                reply_to=args_data.get("reply_to"),
+                reply_markup=args_data.get("reply_markup"),
+            )
+        if short in ("SendMedia", "SendFile"):
+            media = args_data.get("media")
+            caption = args_data.get("message") or args_data.get("caption") or ""
+            return await self.send_file(
+                args_data.get("peer") or args_data.get("entity"),
+                media,
+                caption=caption,
+                reply_to=args_data.get("reply_to"),
+            )
+        if short in ("EditMessage", "EditMessageText"):
+            return await self.edit_message(
+                args_data.get("peer") or args_data.get("entity"),
+                args_data.get("id") or args_data.get("message_id") or args_data.get("message"),
+                args_data.get("message") or args_data.get("text"),
+                reply_markup=args_data.get("reply_markup"),
+            )
+        if short in ("DeleteMessages", "DeleteHistory"):
+            return await self.delete_messages(
+                args_data.get("peer") or args_data.get("entity"),
+                args_data.get("id") or args_data.get("message_ids") or [],
+            )
+        if short in ("GetHistory",):
+            return await self.get_messages(
+                args_data.get("peer") or args_data.get("entity"),
+                limit=args_data.get("limit") or 20,
+            )
+        if short in ("ResolveUsername",):
+            return await self.get_entity(args_data.get("username") or "")
+        if short in ("GetUsers",):
+            users = args_data.get("id") or []
+            out = []
+            for item in users if isinstance(users, (list, tuple)) else [users]:
+                out.append(await self.get_entity(item))
+            return out
+        return await asyncio.to_thread(
+            utils.bridge_call, "rpc", {"name": name, "args": args_data or {}}
+        )
+
+    def __call__(self, request, *args, **kwargs):
+        return self._dispatch_request(request, *args, **kwargs)
 
 
 def load_module(module_file):
@@ -383,7 +654,13 @@ class CallbackCall:
         self.message_id = int(info.get("message_id") or 0)
         self.inline_message_id = info.get("inline_message_id")
         self.cb_id = info.get("cb_id") or ""
+        self.id = self.cb_id
+        self.data = info.get("data") or ""
         self._text = info.get("text") or ""
+        self.from_id = info.get("sender_id") or info.get("from_id") or 0
+        self.sender_id = self.from_id
+        self.message = None
+        self._client = None
 
     async def answer(self, text="", show_alert=False, **kwargs):
         return await asyncio.to_thread(utils.bridge_call, "callback_answer", {
@@ -406,11 +683,20 @@ class CallbackCall:
         return await asyncio.to_thread(utils.bridge_call, "inline_delete", {})
 
     async def respond(self, text="", **kwargs):
-        return await asyncio.to_thread(utils.bridge_call, "send_message", {
+        payload = {
             "chat_id": self.chat_id,
             "text": "" if text is None else str(text),
             "buttons": utils.serialize_buttons(kwargs.get("reply_markup")),
-        })
+        }
+        file = kwargs.get("file")
+        if file is not None:
+            payload["document"] = utils.serialize_document(file)
+            payload["caption"] = payload["text"]
+            return await asyncio.to_thread(utils.bridge_call, "send_file", payload)
+        return await asyncio.to_thread(utils.bridge_call, "send_message", payload)
+
+    async def reply(self, text="", **kwargs):
+        return await self.respond(text, **kwargs)
 
     async def inline(self, *args, **kwargs):
         return None
@@ -451,22 +737,63 @@ def find_handler(instance, invoked):
             names.add(name[:-3].lower())
         if invoked in names:
             return attribute
-    return None
+_PENDING_RESPONSES = {}
+_PENDING_COND = threading.Condition()
+_BRIDGE_CLOSED = False
+_INSTANCES = {}
+_INSTANCE_LOCK = threading.Lock()
+_READY_KEYS = set()
+_EVENT_LOCK = threading.Lock()
 
 
-def main():
-    setup_logging()
-    try:
-        raw = PROTOCOL_IN.readline()
-        data = json.loads(raw or "{}")
-    except Exception as exc:
-        emit({"type": "final", "error": f"bad input: {exc}", "db": {}})
+def _deliver_response(data):
+    with _PENDING_COND:
+        _PENDING_RESPONSES[data.get("id")] = data
+        _PENDING_COND.notify_all()
+
+
+def _wait_response(call_id):
+    with _PENDING_COND:
+        while call_id not in _PENDING_RESPONSES:
+            if _BRIDGE_CLOSED:
+                raise RuntimeError("hetor host closed the bridge")
+            _PENDING_COND.wait(timeout=0.5)
+        return _PENDING_RESPONSES.pop(call_id)
+
+
+async def _call_lifecycle(method, *args):
+    if not callable(method):
         return
+    try:
+        params = [
+            p
+            for p in inspect.signature(method).parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+    except Exception:
+        params = list(args)
+    count = len(params)
+    if count >= len(args):
+        res = method(*args)
+    elif count == 0:
+        res = method()
+    else:
+        res = method(*args[:count])
+    if inspect.isawaitable(res):
+        await res
 
+
+def _emit_final(data, db, error, persistent):
+    payload = {"type": "final", "actions": [], "db": db, "error": error}
+    if persistent and data.get("req_id") is not None:
+        payload["req_id"] = data.get("req_id")
+    emit(payload)
+
+
+async def handle_event_async(data, persistent=False):
     mode = data.get("mode") or "execute"
     module_file = data.get("module_file") or ""
     wanted = (data.get("class_name") or "").strip()
-
     utils.set_context(utils._Ctx(data))
 
     if mode == "compile_source":
@@ -505,111 +832,211 @@ def main():
             emit({"type": "final", "error": format_exception(exc), "missing": "", "db": {}})
         return
 
-    ctx = utils._ctx()
     try:
         module = load_module(module_file)
     except Exception as exc:
         traceback.print_exc(file=sys.stderr)
-        emit({"type": "final", "error": "import failed: " + format_exception(exc), "db": {}})
+        _emit_final(data, {}, "import failed: " + format_exception(exc), persistent)
         return
 
     cls = find_class(module, wanted)
     if cls is None:
-        emit({"type": "final", "error": "module class was not found", "db": {}})
+        _emit_final(data, {}, "module class was not found", persistent)
         return
 
-    instance = cls()
-    instance._db = _ModuleDB(dict(data.get("db") or {}))
-    instance._client = ClientStub(int(data.get("account_id") or 0))
-    instance._allmodules = _AllModulesStub()
-    instance.allmodules = instance._allmodules
-    instance.name = None
-    try:
-        strings = getattr(instance, "strings", {})
-        if isinstance(strings, dict):
-            instance.name = strings.get("name") or cls.__name__
-    except Exception:
-        pass
-
+    account_id = int(data.get("account_id") or 0)
+    key = (account_id, module_file, cls.__name__)
     invoked = (data.get("command") or "").lower()
-    instance = cls()
-    instance._db = _ModuleDB(dict(data.get("db") or {}))
-    client = ClientStub(int(data.get("account_id") or 0))
-    instance._client = client
-    instance.client = client
-    instance.database = instance._db
-    instance._allmodules = _AllModulesStub()
-    instance.allmodules = instance._allmodules
-    instance._hetor_module_file = module_file
-    instance._hetor_class_name = cls.__name__
+    instance = None
+    if persistent:
+        with _INSTANCE_LOCK:
+            instance = _INSTANCES.get(key)
+            if instance is not None:
+                instance._db.clear()
+                instance._db.update(dict(data.get("db") or {}))
+    client = instance._client if instance is not None else ClientStub(account_id)
     try:
-        strings = getattr(instance, "strings", {})
-        if isinstance(strings, dict):
-            instance.name = strings.get("name") or cls.__name__
-        elif callable(strings):
-            instance.name = strings("name") or cls.__name__
-    except Exception:
-        pass
+        if instance is None:
+            instance = cls()
+            instance._db = _ModuleDB(dict(data.get("db") or {}))
+            instance._client = client
+            instance.client = client
+            instance.database = instance._db
+            instance._allmodules = _AllModulesStub()
+            instance.allmodules = instance._allmodules
+            instance._hetor_module_file = module_file
+            instance._hetor_class_name = cls.__name__
+            try:
+                strings = getattr(instance, "strings", {})
+                if isinstance(strings, dict):
+                    instance.name = strings.get("name") or cls.__name__
+                elif callable(strings):
+                    instance.name = strings("name") or cls.__name__
+            except Exception:
+                pass
+            config = getattr(instance, "config", None)
+            if isinstance(config, loader.ModuleConfig):
+                try:
+                    config.bind(instance._db)
+                except Exception:
+                    pass
+            if persistent:
+                with _INSTANCE_LOCK:
+                    _INSTANCES[key] = instance
+    except Exception as exc:
+        traceback.print_exc(file=sys.stderr)
+        _emit_final(data, {}, "module init failed: " + format_exception(exc), persistent)
+        return
+
+    ctx = utils._Ctx(data)
+    ctx.client = client
+    utils.set_context(ctx)
 
     async def run_ready():
-        ready = getattr(instance, "client_ready", None)
-        if callable(ready):
-            try:
-                res = ready(client, instance._db)
-            except TypeError:
-                res = ready()
-            if inspect.isawaitable(res):
-                await res
+        instance._client = client
+        if getattr(instance, "client", None) is None:
+            instance.client = client
+        if getattr(instance, "database", None) is None:
+            instance.database = instance._db
+        if persistent and key in _READY_KEYS:
+            return
+        await _call_lifecycle(getattr(instance, "on_load", None))
+        await _call_lifecycle(getattr(instance, "client_ready", None), client, instance._db)
+        if persistent:
+            _READY_KEYS.add(key)
+        instance._client = client
         if getattr(instance, "client", None) is None:
             instance.client = client
 
     error = None
-    ctx = utils._ctx()
     try:
         if mode == "callback":
             method_name = str(data.get("method") or "")
             callback = getattr(instance, method_name, None)
             if not callable(callback):
                 raise RuntimeError(f"callback method '{method_name}' was not found")
-            call = CallbackCall(dict(data.get("call") or {}))
+            call_info = dict(data.get("call") or {})
+            call_info.setdefault("sender_id", account_id)
+            call = CallbackCall(call_info)
+            call._client = client
             args = list(data.get("args") or [])
             ctx.message = types.Message({
                 "id": call.message_id or 1,
                 "chat_id": call.chat_id,
-                "sender_id": int(data.get("account_id") or 0),
+                "sender_id": call.sender_id,
                 "is_private": call.chat_id > 0,
                 "text": "",
+                "client": client,
             })
+            call.message = ctx.message
+
             async def run_cb():
                 await run_ready()
                 result = callback(call, *args)
                 if inspect.isawaitable(result):
                     await result
-            asyncio.run(run_cb())
+
+            await run_cb()
         else:
-            message = types.Message(data.get("message") or {})
+            message_data = dict(data.get("message") or {})
+            message_data["client"] = client
+            message = types.Message(message_data)
             message.args_raw = data.get("args_raw") or ""
             message.client = client
             if isinstance(data.get("reply_message"), dict):
-                message._reply_message = types.Message(data["reply_message"])
+                reply_data = dict(data["reply_message"])
+                reply_data["client"] = client
+                message._reply_message = types.Message(reply_data)
+                message.reply_to_msg_id = message._reply_message.id
+                message.is_reply = True
             ctx.message = message
             if invoked == "__client_ready__":
-                asyncio.run(run_ready())
+                await run_ready()
             else:
                 handler = find_handler(instance, invoked)
                 if handler is None:
-                    emit({"type": "final", "error": f"command '{invoked}' was not found", "db": instance._db.raw})
+                    _emit_final(data, instance._db.raw, f"command '{invoked}' was not found", persistent)
                     return
+
                 async def run_cmd():
                     await run_ready()
                     result = handler(message)
                     if inspect.isawaitable(result):
                         await result
-                asyncio.run(run_cmd())
+
+                await run_cmd()
     except Exception as exc:
         traceback.print_exc(file=sys.stderr)
         error = format_exception(exc)
-    emit({"type": "final", "actions": [], "db": instance._db.raw, "error": error})
+    config = getattr(instance, "config", None)
+    if isinstance(config, loader.ModuleConfig):
+        try:
+            for cfg_key in list(config._values.keys()):
+                instance._db.raw["config." + str(cfg_key)] = config.get(cfg_key)
+        except Exception:
+            pass
+    _emit_final(data, instance._db.raw, error, persistent)
+
+
+def _run_persistent(first):
+    global _BRIDGE_CLOSED
+    loop = asyncio.new_event_loop()
+
+    def loop_main():
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
+
+    threading.Thread(target=loop_main, daemon=True).start()
+    utils.set_response_reader(_wait_response)
+
+    def dispatch(event):
+        with _EVENT_LOCK:
+            try:
+                fut = asyncio.run_coroutine_threadsafe(handle_event_async(event, persistent=True), loop)
+                fut.result()
+            except Exception as exc:
+                traceback.print_exc(file=sys.stderr)
+                emit({
+                    "type": "final",
+                    "actions": [],
+                    "db": {},
+                    "error": format_exception(exc),
+                    "req_id": event.get("req_id"),
+                })
+
+    threading.Thread(target=dispatch, args=(first,), daemon=True).start()
+    while True:
+        line = PROTOCOL_IN.readline()
+        if not line:
+            break
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            data = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(data, dict) and "mode" in data:
+            threading.Thread(target=dispatch, args=(data,), daemon=True).start()
+        else:
+            _deliver_response(data)
+    with _PENDING_COND:
+        _BRIDGE_CLOSED = True
+        _PENDING_COND.notify_all()
+
+
+def main():
+    setup_logging()
+    try:
+        raw = PROTOCOL_IN.readline()
+        first = json.loads(raw or "{}")
+    except Exception as exc:
+        emit({"type": "final", "error": f"bad input: {exc}", "db": {}})
+        return
+    if isinstance(first, dict) and first.get("persistent"):
+        _run_persistent(first)
+        return
+    asyncio.run(handle_event_async(first, persistent=False))
 
 
 if __name__ == "__main__":
