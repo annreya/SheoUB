@@ -1,15 +1,15 @@
-﻿# SheoUB
+﻿# hetor
 
 Модульный Telegram-юзербот, написанный на Rust. Весь интерфейс построен на **Rich Messages**:
 заголовки, таблицы, чек-листы, сворачиваемые блоки, цитаты и кнопки прямо в теле сообщения.
 Отправка идёт через MTProto (слой 237, `InputRichMessageHTML`), для старых клиентов
 предусмотрен текстовый fallback.
 
-> Репозиторий: <https://github.com/annreya/SheoUB>
+> Репозиторий: <https://github.com/annreya/hetor>
 
 ## Возможности
 
-- **Rich-интерфейс везде**: `sheo-ui` собирает страницы из блоков и рендерит их в Rich HTML
+- **Rich-интерфейс везде**: `hetor-ui` собирает страницы из блоков и рендерит их в Rich HTML
   (с экранированием пользовательских данных и текстовым фолбэком).
 - **Модульная система**: 17 встроенных модулей (`help`, `ping`, `info`, `settings`, `lang`,
   `loader`, `security`, `backup`, `config`, `accounts`, `translate`, `ratelimit`, `calc`,
@@ -19,11 +19,11 @@
 - **Два языка**: русский и английский (`lang ru` / `lang en`).
 - **Мультиаккаунт**: каждый аккаунт — отдельная сессия SQLite, отдельное хранилище и отдельные
   настройки; все аккаунты работают параллельно в одном процессе.
-- **Инлайн-бот**: если токена нет и включено `inline_bot.auto_create`, SheoUB сам создаёт бота
+- **Инлайн-бот**: если токена нет и включено `inline_bot.auto_create`, hetor сам создаёт бота
   через @BotFather и сохраняет токен. Свой токен можно задать вручную.
-- **WASM-плагины (опционально)**: встроенный рантайм `sheo-plugins` (wasmi) запускает `.wasm`-плагины
+- **WASM-плагины (опционально)**: встроенный рантайм `hetor-plugins` (wasmi) запускает `.wasm`-плагины
   в песочнице без доступа к диску и сети; `plugins.enabled = true` включает, а `read_store`/`send_message`
-  выдаются вручную через `.plugin grant`. ABI — см. `crates/sheo-plugins/src/lib.rs`.
+  выдаются вручную через `.plugin grant`. ABI — см. `crates/hetor-plugins/src/lib.rs`.
 - **Безопасность по умолчанию**: нет `eval`/`terminal`/загрузки Python-модулей из чата,
   права команд — owner/sudo, секреты не пишутся в логи, файлы создаются с правами `0600/0700`,
   запись — атомарная.
@@ -35,30 +35,30 @@
 
 ```bash
 cargo build --release
-./target/release/sheo login --phone +79001234567   # код и 2FA — интерактивно
-./target/release/sheo run
+./target/release/hetor login --phone +79001234567   # код и 2FA — интерактивно
+./target/release/hetor run
 ```
 
-`sheo login` попросит код подтверждения и, если включена 2FA, пароль (ввод скрыт).
+`hetor login` попросит код подтверждения и, если включена 2FA, пароль (ввод скрыт).
 Сессия сохраняется в `accounts/<user_id>/session.session`.
 
 Если уже есть готовая сессия Telegram (StringSession из Telethon-ботов), её можно импортировать:
 
 ```bash
-sheo import-session "/path/to/phone.session"     # файл со строкой StringSession
-sheo selftest                                     # живая самопроверка команд в «Избранном»
+hetor import-session "/path/to/phone.session"     # файл со строкой StringSession
+hetor selftest                                     # живая самопроверка команд в «Избранном»
 ```
 
-`sheo selftest` по очереди отправляет `.ping`, `.calc`, `.id`, `.info`, `.settings`, `.modules`,
+`hetor selftest` по очереди отправляет `.ping`, `.calc`, `.id`, `.info`, `.settings`, `.modules`,
 `.help`, переключение языка, префикс в русской раскладке и экранирование `..команда`,
 проверяет ответы и удаляет тестовые сообщения (`--keep` — не удалять).
 
 ## Запуск в Docker на сервере
 
 ```bash
-cp .env.example .env   # заполни SHEO_API_ID и SHEO_API_HASH
+cp .env.example .env   # заполни HETOR_API_ID и HETOR_API_HASH
 docker compose build
-docker compose run --rm sheo login --phone +79001234567
+docker compose run --rm hetor login --phone +79001234567
 docker compose up -d
 docker compose logs -f
 ```
@@ -70,13 +70,13 @@ docker compose logs -f
 
 | Переменная | Назначение |
 |---|---|
-| `SHEO_DATA_DIR` | Каталог данных (в Docker — `/data`) |
-| `SHEO_API_ID`, `SHEO_API_HASH` | API-данные Telegram с <https://my.telegram.org/apps> |
-| `SHEO_PREFIX` | Префикс команд (по умолчанию `.`) |
-| `SHEO_LANG` | Язык интерфейса: `ru` или `en` |
-| `SHEO_LOG_LEVEL` | `error`, `warn`, `info`, `debug`, `trace` |
-| `SHEO_INLINE_BOT_TOKEN` | Токен инлайн-бота, если не хочешь автосоздание |
-| `SHEO_PROXY_URL` | SOCKS5-прокси для подключения к Telegram, например `socks5://127.0.0.1:1080` (также ключ `proxy_url` в `config.toml`) |
+| `HETOR_DATA_DIR` | Каталог данных (в Docker — `/data`) |
+| `HETOR_API_ID`, `HETOR_API_HASH` | API-данные Telegram с <https://my.telegram.org/apps> |
+| `HETOR_PREFIX` | Префикс команд (по умолчанию `.`) |
+| `HETOR_LANG` | Язык интерфейса: `ru` или `en` |
+| `HETOR_LOG_LEVEL` | `error`, `warn`, `info`, `debug`, `trace` |
+| `HETOR_INLINE_BOT_TOKEN` | Токен инлайн-бота, если не хочешь автосоздание |
+| `HETOR_PROXY_URL` | SOCKS5-прокси для подключения к Telegram, например `socks5://127.0.0.1:1080` (также ключ `proxy_url` в `config.toml`) |
 
 ## Команды
 
@@ -110,7 +110,7 @@ docker compose logs -f
 - `команда@me` выполняется только для исходящих сообщений; `команда@свой_username` — для любых.
 - Исходящее сообщение с двойным префиксом перед известной командой (`..help`) редактируется
   в `.help` и не выполняется — способ отправить команду как текст.
-- Отредактированное сообщение с командой запускает команду (кроме правок, сделанных самим SheoUB).
+- Отредактированное сообщение с командой запускает команду (кроме правок, сделанных самим hetor).
 - `.help <модуль>` показывает команды конкретного модуля.
 
 ## Конфигурация
@@ -156,12 +156,12 @@ user = ""
 
 ```
 crates/
-  sheo-core/   конфиг, хранилище, i18n (ru/en), темы, права, утилиты
-  sheo-tl/     grammers (MTProto, слой 237): сессии, вход, rich-отправка/редактирование
-  sheo-ui/     конструктор rich-страниц (блоки  Rich HTML + текстовый fallback)
-  sheo-plugins/ WASM-рантайм плагинов (wasmi, права через гранты)
-  sheo-app/    реестр модулей, рантайм аккаунта, диспетчер, BotFather-автосоздание, модули
-  sheo/        бинарник CLI (run / login / accounts)
+  hetor-core/   конфиг, хранилище, i18n (ru/en), темы, права, утилиты
+  hetor-tl/     grammers (MTProto, слой 237): сессии, вход, rich-отправка/редактирование
+  hetor-ui/     конструктор rich-страниц (блоки  Rich HTML + текстовый fallback)
+  hetor-plugins/ WASM-рантайм плагинов (wasmi, права через гранты)
+  hetor-app/    реестр модулей, рантайм аккаунта, диспетчер, BotFather-автосоздание, модули
+  hetor/        бинарник CLI (run / login / accounts)
 ```
 
 ## WASM-плагины
@@ -177,10 +177,10 @@ crates/
 
 Плагин — это файл `plugins/<имя>.wasm` (в Docker — `./plugins/<имя>.wasm`). Он исполняется
 интерпретатором `wasmi` в песочнице: доступа к диску, сети и Telegram-клиенту у него нет.
-Экспорты плагина: `memory`, `sheo_alloc(len) -> ptr`, `handle(ptr, len) -> i32`.
+Экспорты плагина: `memory`, `hetor_alloc(len) -> ptr`, `handle(ptr, len) -> i32`.
 Хост-импорты (`env`): `log(ptr, len)`, `send_message(ptr, len) -> i32` (грант `send_message`),
 `store_get(key_ptr, key_len, out_ptr, out_cap) -> i32` (грант `read_store`).
-Подробный ABI и пример WAT — в `crates/sheo-plugins/src/lib.rs` и `examples/plugins/hello.wat`.
+Подробный ABI и пример WAT — в `crates/hetor-plugins/src/lib.rs` и `examples/plugins/hello.wat`.
 
 ## Безопасность
 

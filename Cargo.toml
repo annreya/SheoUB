@@ -1,27 +1,27 @@
 ﻿[workspace]
 resolver = "2"
 members = [
-    "crates/sheo-core",
-    "crates/sheo-tl",
-    "crates/sheo-ui",
-    "crates/sheo-app",
-    "crates/sheo-plugins",
-    "crates/sheo",
+    "crates/hetor-core",
+    "crates/hetor-tl",
+    "crates/hetor-ui",
+    "crates/hetor-app",
+    "crates/hetor-plugins",
+    "crates/hetor",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-authors = ["SheoUB contributors"]
-repository = "https://github.com/annreya/SheoUB"
+authors = ["hetor contributors"]
+repository = "https://github.com/annreya/hetor"
 
 [workspace.dependencies]
-sheo-core = { path = "crates/sheo-core" }
-sheo-tl = { path = "crates/sheo-tl" }
-sheo-ui = { path = "crates/sheo-ui" }
-sheo-app = { path = "crates/sheo-app" }
-sheo-plugins = { path = "crates/sheo-plugins" }
+hetor-core = { path = "crates/hetor-core" }
+hetor-tl = { path = "crates/hetor-tl" }
+hetor-ui = { path = "crates/hetor-ui" }
+hetor-app = { path = "crates/hetor-app" }
+hetor-plugins = { path = "crates/hetor-plugins" }
 
 grammers-client = { git = "https://codeberg.org/Lonami/grammers", package = "grammers-client", features = ["proxy"] }
 grammers-session = { git = "https://codeberg.org/Lonami/grammers", package = "grammers-session" }

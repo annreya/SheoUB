@@ -1,0 +1,25 @@
+﻿[package]
+name = "hetor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "hetor вЂ” a modular Telegram userbot written in Rust"
+
+[[bin]]
+name = "hetor"
+path = "src/main.rs"
+
+[dependencies]
+hetor-core.workspace = true
+hetor-tl.workspace = true
+hetor-ui.workspace = true
+hetor-app.workspace = true
+grammers-client.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
+
+

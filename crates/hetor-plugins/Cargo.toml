@@ -1,0 +1,15 @@
+﻿[package]
+name = "hetor-plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sandboxed WASM plugin runtime for hetor (wasmi, capability-based)"
+
+[dependencies]
+wasmi = "2"
+serde_json.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+wat = "1"

@@ -8,21 +8,21 @@ RUN apt-get update \
 
 WORKDIR /src
 COPY . .
-RUN cargo build --release --bin sheo
+RUN cargo build --release --bin hetor
 
 FROM debian:bookworm-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin sheo \
-    && mkdir -p /data && chown sheo:sheo /data
+    && useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin hetor \
+    && mkdir -p /data && chown hetor:hetor /data
 
-COPY --from=builder /src/target/release/sheo /usr/local/bin/sheo
+COPY --from=builder /src/target/release/hetor /usr/local/bin/hetor
 
-USER sheo
-ENV SHEO_DATA_DIR=/data
+USER hetor
+ENV HETOR_DATA_DIR=/data
 VOLUME ["/data"]
 
-ENTRYPOINT ["sheo"]
+ENTRYPOINT ["hetor"]
 CMD ["run"]

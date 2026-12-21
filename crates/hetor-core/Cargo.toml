@@ -1,0 +1,17 @@
+[package]
+name = "hetor-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core primitives for hetor: config, storage, i18n, themes and permissions"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rand.workspace = true
+base64.workspace = true
+directories.workspace = true
+parking_lot = "0.12"
