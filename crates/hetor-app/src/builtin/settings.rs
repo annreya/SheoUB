@@ -749,8 +749,8 @@ impl SettingsModule {
         let lang = ctx.lang;
         let theme = ctx.account.theme();
         let page = Page::new()
-            .h1(format!("{} Установка hetor", theme.icons.info))
-            .p("hetor — модульный Telegram-юзербот на Rust с Rich-интерфейсом. Выберите удобный способ установки.")
+            .h1(format!("{} Установка nexors", theme.icons.info))
+            .p("nexors — модульный Telegram-юзербот на Rust с Rich-интерфейсом. Выберите удобный способ установки.")
             .h3("Linux / VDS")
             .code(
                 Some("bash"),

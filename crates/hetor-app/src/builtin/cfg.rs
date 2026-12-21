@@ -35,7 +35,7 @@ struct Mod {
 
 static TRANSLATE_PROVIDERS: &[&str] = &["telegram", "google"];
 
-static DEFAULT_PING_MESSAGE: &str = "<blockquote><b>𝙿𝚒𝚗𝚐:</b> <code>{ping}</code> мс</blockquote>\n<b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{uptime}</code>";
+static DEFAULT_PING_MESSAGE: &str = "<blockquote><b>𝙿𝚒𝚗𝚐:</b> <code>{ping}</code> мс</blockquote>\n<blockquote><b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{uptime}</code></blockquote>";
 pub(crate) const DEFAULT_INFO_BANNER: &str = "https://raw.githubusercontent.com/annreya/hetor/main/assets/hetor-banner.jpg";
 
 fn pick(lang: Lang, pair: &(&'static str, &'static str)) -> &'static str {
@@ -988,8 +988,8 @@ pub async fn send_menu(
     if account.bot_api().is_some() {
         let plain = hetor_core::util::html_to_plain(&html);
         let mut lines = plain.lines().filter(|line| !line.trim().is_empty());
-        let title = lines.next().unwrap_or("hetor").to_string();
-        let description = lines.next().unwrap_or("hetor").to_string();
+        let title = lines.next().unwrap_or("nexors").to_string();
+        let description = lines.next().unwrap_or("nexors").to_string();
         if crate::inline_panel::send_article(
             account,
             ctx.peer,

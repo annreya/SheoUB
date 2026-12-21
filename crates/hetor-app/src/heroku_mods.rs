@@ -1310,7 +1310,7 @@ async fn rpc_call(account: &Arc<AccountRuntime>, params: &Value) -> Result<Value
             Ok(json!(ok))
         }
         other => Err(CallError::rpc(format!(
-            "TL-метод {other} пока не поддерживается мостом hetor"
+            "TL-метод {other} пока не поддерживается мостом nexors"
         ))),
     }
 }
@@ -1687,7 +1687,7 @@ async fn handle_call(
                 if buttons.as_array().map(|rows| !rows.is_empty()).unwrap_or(false) {
                     let html = build_inline_html(account, module, event, &caption, &buttons)?;
                     let plain = hetor_core::util::html_to_plain(&caption);
-                    let title = plain.lines().next().unwrap_or("hetor").chars().take(80).collect::<String>();
+                    let title = plain.lines().next().unwrap_or("nexors").chars().take(80).collect::<String>();
                     let desc = plain.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
                     if crate::inline_panel::send_article(
                         account,
@@ -1728,7 +1728,7 @@ async fn handle_call(
             let buttons = params.get("buttons").cloned().unwrap_or_else(|| json!([]));
             let html = build_inline_html(account, module, event, text, &buttons)?;
             let plain = hetor_core::util::html_to_plain(text);
-            let title = plain.lines().next().unwrap_or("hetor").chars().take(80).collect::<String>();
+            let title = plain.lines().next().unwrap_or("nexors").chars().take(80).collect::<String>();
             let desc = plain.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
             let target = event_reply_target(event, None);
             crate::inline_panel::send_article(
@@ -1806,7 +1806,7 @@ async fn handle_call(
                 if buttons.as_array().map(|rows| !rows.is_empty()).unwrap_or(false) {
                     let html = build_inline_html(account, module, event, raw_text, buttons)?;
                     let plain = hetor_core::util::html_to_plain(raw_text);
-                    let title = plain.lines().next().unwrap_or("hetor").chars().take(80).collect::<String>();
+                    let title = plain.lines().next().unwrap_or("nexors").chars().take(80).collect::<String>();
                     let desc = plain.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
                     if crate::inline_panel::send_article(
                         account,
@@ -1929,7 +1929,7 @@ async fn handle_call(
             }))
         }
         other => Err(CallError::rpc(format!(
-            "метод {other} не поддерживается мостом hetor"
+            "метод {other} не поддерживается мостом nexors"
         ))),
     }
 }

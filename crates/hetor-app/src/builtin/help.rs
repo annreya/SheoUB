@@ -569,7 +569,7 @@ pub(crate) async fn open_help_panel(
     let theme = account.theme();
     let title = format!("{} {}", theme.icons.module, hk(lang, "help", "name"));
     let html = render_home(account, chat_id, 0, filter);
-    crate::inline_panel::send_article(account, peer, chat_id, &title, "hetor", html, reply_to, topic_id).await
+    crate::inline_panel::send_article(account, peer, chat_id, &title, "nexors", html, reply_to, topic_id).await
 }
 
 /// Sends the Rich Message module card into the chat where `.help <module>` was typed.
@@ -778,9 +778,9 @@ pub async fn start_onboarding(account: &Arc<AccountRuntime>) {
 }
 
 fn onboarding_welcome_html() -> String {
-    let body = "Добро пожаловать в hetor!\n\nЮзербот установлен. Здесь, в этом боте, вы один раз настраиваете его под себя: язык, префикс, резервные копии и остальные модули. Доступ к боту есть только у владельца и его овнеров.";
+    let body = "Добро пожаловать в nexors!\n\nЮзербот установлен. Здесь, в этом боте, вы один раз настраиваете его под себя: язык, префикс, резервные копии и остальные модули. Доступ к боту есть только у владельца и его овнеров.";
     format!(
-        "<h1>hetor</h1>\n<p>{}</p>\n{}",
+        "<h1>nexors</h1>\n<p>{}</p>\n{}",
         esc(body).replace('\n', "<br>"),
         rich_button_row(&[("Продолжить".to_string(), "onb:step:lang".to_string())])
     )
@@ -789,7 +789,7 @@ fn onboarding_welcome_html() -> String {
 fn hub_html(account: &AccountRuntime) -> String {
     let prefix = esc(&account.prefix());
     format!(
-        "<h1>hetor</h1>\n<p>Настройка юзербота. Текущий префикс: <code>{prefix}</code></p>\n{}\n{}\n{}",
+        "<h1>nexors</h1>\n<p>Настройка юзербота. Текущий префикс: <code>{prefix}</code></p>\n{}\n{}\n{}",
         rich_button_row(&[
             ("Конфигурация".to_string(), "g:home".to_string()),
             ("Язык".to_string(), "menu:lang".to_string()),
@@ -1912,7 +1912,7 @@ impl HelpModule {
 
         let hidden = ctx.account.hidden_modules();
         let mut page = Page::new()
-            .h1(format!("{} hetor — {}", theme.brand, t(lang, "help.title")))
+            .h1(format!("{} nexors — {}", theme.brand, t(lang, "help.title")))
             .p(tf(lang, "help.intro", &[("prefix", &prefix)]));
 
         for module in ctx.registry.modules() {

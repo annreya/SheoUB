@@ -5,7 +5,7 @@ use hetor_core::t;
 
 use crate::registry::CommandContext;
 
-pub(crate) const DEFAULT_TEMPLATE: &str = "<blockquote><b>𝙿𝚒𝚗𝚐:</b> <code>{ping}</code> мс</blockquote>\n<b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{uptime}</code>";
+pub(crate) const DEFAULT_TEMPLATE: &str = "<blockquote><b>𝙿𝚒𝚗𝚐:</b> <code>{ping}</code> мс</blockquote>\n<blockquote><b>𝚄𝚙𝚝𝚒𝚖𝚎:</b> <code>{uptime}</code></blockquote>";
 
 async fn prepare_placeholder(
     ctx: &CommandContext,

@@ -1,4 +1,4 @@
-# hetor — English language pack (fallback: Russian)
+# nexors — English language pack (fallback: Russian)
 
 [common]
 enabled = "enabled"
@@ -33,7 +33,7 @@ hidden_now = "Hidden: {list}"
 shown_now = "Shown again: {list}"
 unknown_modules = "Not found: {list}"
 support_title = "Support"
-support_text = "hetor is an open-source userbot. Source code, news and the bug tracker live on GitHub; leave questions and ideas in Issues."
+support_text = "nexors is an open-source userbot. Source code, news and the bug tracker live on GitHub; leave questions and ideas in Issues."
 support_issues = "Issues"
 ui_title = "Help"
 ui_intro = "Modules: {modules} · hidden: {hidden} · commands: {commands}"
@@ -90,7 +90,7 @@ uptime = "Uptime"
 platform = "Platform"
 field = "Field"
 value = "Value"
-ubinfo_text = "hetor is a Telegram userbot written in Rust: modular architecture, rich messages, two interface languages and optional WASM plugins."
+ubinfo_text = "nexors is a Telegram userbot written in Rust: modular architecture, rich messages, two interface languages and optional WASM plugins."
 ubinfo_feature_rich = "Rich messages: headings, tables, lists, spoilers, buttons"
 ubinfo_feature_modules = "Modules: help, settings, security, backups, utilities"
 ubinfo_feature_i18n = "Russian and English interface"
@@ -189,7 +189,7 @@ user_unblacklisted = "User {id} removed from the blacklist."
 user_not_blacklisted = "User {id} is not blacklisted."
 db_confirm = "Clear the entire store? All settings, aliases, rules etc. will be removed. Confirm: {prefix}cleardb yes"
 db_cleared = "Store cleared ({count} entries removed)."
-installation_title = "Installing hetor"
+installation_title = "Installing nexors"
 install_docker = "Docker: git clone https://github.com/annreya/hetor && docker compose up -d --build"
 install_source = "From source: cargo build --release -p hetor"
 install_env = "API credentials: HETOR_API_ID and HETOR_API_HASH (or api_id/api_hash in config.toml)"
@@ -209,7 +209,7 @@ changed = "Interface language has been switched."
 
 [loader]
 title = "Modules"
-intro = "Built-in hetor modules. Disabled modules ignore their commands."
+intro = "Built-in nexors modules. Disabled modules ignore their commands."
 module = "Module"
 commands = "Commands"
 status = "Status"
@@ -388,7 +388,7 @@ run_error = "Plugin error: {error}"
 run_logs = "Plugin log"
 
 [quickstart]
-greeting = "Hi, {name}! This is hetor — your Telegram userbot."
+greeting = "Hi, {name}! This is nexors — your Telegram userbot."
 summary = "Every screen is a rich message: headings, tables, lists, collapsible blocks and buttons."
 steps_title = "Getting started"
 step_account = "Account is authorized (ID {id})"
@@ -412,7 +412,7 @@ token_missing = "not set"
 username = "Bot username"
 field = "Setting"
 value = "Value"
-note = "When no token is set and auto-create is enabled, hetor will create a bot through BotFather on first start. You can also supply your own token in config.toml (inline_bot.token) or via HETOR_INLINE_BOT_TOKEN."
+note = "When no token is set and auto-create is enabled, nexors will create a bot through BotFather on first start. You can also supply your own token in config.toml (inline_bot.token) or via HETOR_INLINE_BOT_TOKEN."
 usage_bottoken = "Usage: {prefix}bottoken <token>"
 token_invalid = "Invalid token format. Expected something like 123456789:ABC…"
 token_saved = "Inline bot token saved to config.toml."
@@ -507,7 +507,7 @@ desc = "save a backup of config and store"
 [cmd.config]
 desc = "show or change the global config"
 [cmd.accounts]
-desc = "list hetor accounts"
+desc = "list nexors accounts"
 [cmd.translate]
 desc = "translate text into another language"
 [cmd.ratelimit]
@@ -523,7 +523,7 @@ desc = "run a WASM plugin"
 [cmd.start]
 desc = "welcome and quick start"
 [cmd.update]
-desc = "hetor version and update instructions"
+desc = "nexors version and update instructions"
 [cmd.inline]
 desc = "inline bot and auto-create status"
 [cmd.helphide]
@@ -531,7 +531,7 @@ desc = "hide or show modules in help"
 [cmd.support]
 desc = "Repository and bug tracker links"
 [cmd.ubinfo]
-desc = "briefly about hetor"
+desc = "briefly about nexors"
 [cmd.setprefix]
 desc = "set a single command prefix"
 [cmd.setprefixes]

@@ -858,10 +858,10 @@ fn page_title_description(page: &Page, fallback: &str) -> (String, String) {
         }
     }
     if title.is_empty() {
-        title = "hetor".to_string();
+        title = "nexors".to_string();
     }
     if description.is_empty() {
-        description = fallback.lines().next().unwrap_or("hetor").to_string();
+        description = fallback.lines().next().unwrap_or("nexors").to_string();
     }
     (truncate(&title, 80), truncate(&description, 120))
 }
@@ -869,7 +869,7 @@ fn page_title_description(page: &Page, fallback: &str) -> (String, String) {
 fn html_title_description(html: &str, fallback: &str) -> (String, String) {
     let plain = hetor_core::util::html_to_plain(html);
     let mut lines = plain.lines().filter(|line| !line.trim().is_empty());
-    let title = lines.next().unwrap_or("hetor");
+    let title = lines.next().unwrap_or("nexors");
     let description = lines.next().unwrap_or(fallback);
     (truncate(title, 80), truncate(description, 120))
 }

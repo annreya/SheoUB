@@ -145,7 +145,7 @@ pub async fn handle_incoming(
                 reset(account);
                 return Ok(());
             }
-            let name = format!("hetor Assistant {}", account.id % 100_000);
+            let name = format!("nexors Assistant {}", account.id % 100_000);
             send_to_botfather(account, &name).await?;
             if let Ok(mut state) = account.botfather.lock() {
                 state.stage = Stage::WaitUsername;
@@ -229,7 +229,7 @@ fn make_username() -> String {
         let index = rand::random::<u8>() as usize % ALPHABET.len();
         suffix.push(ALPHABET[index] as char);
     }
-    format!("hetor{suffix}bot")
+    format!("nexors{suffix}bot")
 }
 
 /// Extracts a bot token (`123456:ABC…`) from BotFather's message.

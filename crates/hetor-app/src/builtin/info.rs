@@ -144,7 +144,7 @@ async fn send_info_html(
                 ctx.peer,
                 ctx.chat_id,
                 "Info",
-                "hetor",
+                "nexors",
                 rich_html,
                 ctx.reply_target(),
                 ctx.topic_id,

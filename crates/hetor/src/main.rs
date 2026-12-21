@@ -558,7 +558,7 @@ fn stored_bool(account: &AccountRuntime, key: &str) -> Option<bool> {
 
 /// Recognizes replies produced by hetor selftest runs in Saved Messages.
 fn looks_like_hetor_test_artifact(text: &str) -> bool {
-    if text.contains("hetor") {
+    if text.contains("hetor") || text.contains("nexors") {
         return true;
     }
     const MARKERS: [&str; 10] = [
@@ -1220,7 +1220,7 @@ async fn cmd_selftest(
         &mut to_delete,
         &mut report,
         ".logs debug -f",
-        "Логи hetor",
+        "Логи nexors",
     )
     .await;
     run_command_step(

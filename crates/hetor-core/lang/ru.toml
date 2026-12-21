@@ -1,4 +1,4 @@
-# hetor — русский язык (по умолчанию)
+# nexors — русский язык (по умолчанию)
 
 [common]
 enabled = "включено"
@@ -33,7 +33,7 @@ hidden_now = "Скрыто: {list}"
 shown_now = "Снова показано: {list}"
 unknown_modules = "Не найдено: {list}"
 support_title = "Поддержка"
-support_text = "hetor — открытый юзербот. Исходный код, новости и баг-трекер — на GitHub; вопросы и предложения оставляй в Issues."
+support_text = "nexors — открытый юзербот. Исходный код, новости и баг-трекер — на GitHub; вопросы и предложения оставляй в Issues."
 support_issues = "Issues"
 ui_title = "Справка"
 ui_intro = "Модулей: {modules} · скрыто: {hidden} · команд: {commands}"
@@ -90,7 +90,7 @@ uptime = "Аптайм"
 platform = "Платформа"
 field = "Параметр"
 value = "Значение"
-ubinfo_text = "hetor — юзербот для Telegram на Rust: модульная архитектура, rich-сообщения, два языка интерфейса и опциональные WASM-плагины."
+ubinfo_text = "nexors — юзербот для Telegram на Rust: модульная архитектура, rich-сообщения, два языка интерфейса и опциональные WASM-плагины."
 ubinfo_feature_rich = "Rich-сообщения: заголовки, таблицы, списки, спойлеры, кнопки"
 ubinfo_feature_modules = "Модули: справка, настройки, безопасность, бэкапы, утилиты"
 ubinfo_feature_i18n = "Русский и английский интерфейс"
@@ -189,7 +189,7 @@ user_unblacklisted = "Пользователь {id} убран из чёрног
 user_not_blacklisted = "Пользователя {id} нет в чёрном списке."
 db_confirm = "Очистить хранилище целиком? Это удалит все настройки, алиасы, правила и т.п. Подтверди: {prefix}cleardb yes"
 db_cleared = "Хранилище очищено (удалено записей: {count})."
-installation_title = "Установка hetor"
+installation_title = "Установка nexors"
 install_docker = "Docker: git clone https://github.com/annreya/hetor && docker compose up -d --build"
 install_source = "Из исходников: cargo build --release -p hetor"
 install_env = "API-данные: HETOR_API_ID и HETOR_API_HASH (или api_id/api_hash в config.toml)"
@@ -209,7 +209,7 @@ changed = "Язык интерфейса переключён."
 
 [loader]
 title = "Модули"
-intro = "Встроенные модули hetor. Отключённые модули не реагируют на команды."
+intro = "Встроенные модули nexors. Отключённые модули не реагируют на команды."
 module = "Модуль"
 commands = "Команд"
 status = "Статус"
@@ -388,7 +388,7 @@ run_error = "Ошибка плагина: {error}"
 run_logs = "Лог плагина"
 
 [quickstart]
-greeting = "Привет, {name}! Это hetor — твой юзербот в Telegram."
+greeting = "Привет, {name}! Это nexors — твой юзербот в Telegram."
 summary = "Все интерфейсы — rich-сообщения: заголовки, таблицы, списки, сворачиваемые блоки и кнопки."
 steps_title = "С чего начать"
 step_account = "Аккаунт авторизован (ID {id})"
@@ -412,7 +412,7 @@ token_missing = "не задан"
 username = "Username бота"
 field = "Параметр"
 value = "Значение"
-note = "Если токена нет и автосоздание включено, hetor сам создаст бота через BotFather при первом запуске. Можно указать свой токен в config.toml (inline_bot.token) или через HETOR_INLINE_BOT_TOKEN."
+note = "Если токена нет и автосоздание включено, nexors сам создаст бота через BotFather при первом запуске. Можно указать свой токен в config.toml (inline_bot.token) или через HETOR_INLINE_BOT_TOKEN."
 usage_bottoken = "Использование: {prefix}bottoken <токен>"
 token_invalid = "Неверный формат токена. Ожидается вида 123456789:ABC…"
 token_saved = "Токен инлайн-бота сохранён в config.toml."
@@ -507,7 +507,7 @@ desc = "сохранить резервную копию конфига и хр�
 [cmd.config]
 desc = "показать или изменить глобальный конфиг"
 [cmd.accounts]
-desc = "список аккаунтов hetor"
+desc = "список аккаунтов nexors"
 [cmd.translate]
 desc = "перевести текст на другой язык"
 [cmd.ratelimit]
@@ -523,7 +523,7 @@ desc = "запустить WASM-плагин"
 [cmd.start]
 desc = "приветствие и быстрый старт"
 [cmd.update]
-desc = "версия hetor и как обновиться"
+desc = "версия nexors и как обновиться"
 [cmd.inline]
 desc = "состояние инлайн-бота и автосоздания"
 [cmd.helphide]
@@ -531,7 +531,7 @@ desc = "скрыть или показать модули в справке"
 [cmd.support]
 desc = "Ссылки на репозиторий и баг-трекер"
 [cmd.ubinfo]
-desc = "кратко о hetor"
+desc = "кратко о nexors"
 [cmd.setprefix]
 desc = "установить один префикс команд"
 [cmd.setprefixes]
