@@ -66,6 +66,12 @@ static MODULES: &[Mod] = &[
                 kind: Kind::Bool { default: true },
             },
             Opt {
+                id: "memory",
+                label: ("Память диалога", "Dialogue memory"),
+                doc: ("Помнить последние сообщения .ai в каждом чате и учитывать их в следующих ответах", "Remember recent .ai messages per chat and use them in follow-up answers"),
+                kind: Kind::Bool { default: true },
+            },
+            Opt {
                 id: "model",
                 label: ("Модель", "Model"),
                 doc: ("Название модели. Например: qwen2.5-1.5b-instruct или gpt-4o-mini", "Model name, e.g. qwen2.5-1.5b-instruct or gpt-4o-mini"),

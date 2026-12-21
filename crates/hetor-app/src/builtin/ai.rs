@@ -35,28 +35,49 @@ impl Module for AiModule {
             return Ok(());
         }
         let prompt = ctx.args.trim();
-        if prompt.is_empty() {
-            let html = "<b>ИИ-помощник</b>\nНапиши вопрос после команды: <code>.ai что умеет этот модуль?</code>\n\nПо умолчанию используется локальный ИИ — <code>http://127.0.0.1:11434/v1</code>, модель <code>qwen2.5-1.5b-instruct</code>.\n\nМожно подключить бесплатный API (ключ выдаётся бесплатно):\n• OpenRouter — <code>https://openrouter.ai/api/v1</code>, модель с суффиксом <code>:free</code>\n• Groq — <code>https://api.groq.com/openai/v1</code>, например <code>llama-3.3-70b-versatile</code>\n• Google AI Studio — <code>https://generativelanguage.googleapis.com/v1beta/openai</code>, модель <code>gemini-2.0-flash</code>\n\nВсе настройки — в <code>.cfg ai</code>.";
-            return answer_html(ctx, html.to_string()).await;
+        if is_reset_command(prompt) {
+            clear_history(&ctx.account, ctx.chat_id);
+            let html = "<b>Память диалога очищена.</b>".to_string();
+            return answer_html(ctx, html).await;
+        }
+        let reply_context = if ctx.reply_to.is_some() {
+            fetch_reply_context(ctx).await
+        } else {
+            None
+        };
+        if prompt.is_empty() && reply_context.is_none() {
+            let html = "<b>ИИ-помощник</b>\n\n• <code>.ai вопрос</code> — спросить ИИ\n• Ответь на любое сообщение командой <code>.ai</code> (можно с вопросом) — ИИ прочитает это сообщение и ответит на него\n• <code>.ai сброс</code> — очистить память диалога в этом чате\n\nИИ помнит последние сообщения диалога в каждом чате отдельно (отключается в <code>.cfg ai</code>).\n\nПо умолчанию используется локальный ИИ — <code>http://127.0.0.1:11434/v1</code>, модель <code>qwen2.5-1.5b-instruct</code>.\n\nМожно подключить бесплатный API (ключ выдаётся бесплатно):\n• OpenRouter — <code>https://openrouter.ai/api/v1</code>, модель с суффиксом <code>:free</code>\n• Groq — <code>https://api.groq.com/openai/v1</code>, например <code>llama-3.3-70b-versatile</code>\n• Google AI Studio — <code>https://generativelanguage.googleapis.com/v1beta/openai</code>, модель <code>gemini-2.0-flash</code>\n\nВсе настройки — в <code>.cfg ai</code>.".to_string();
+            return answer_html(ctx, html).await;
         }
         if resolve_ai(&ctx.account).is_none() {
-            let html = "<b>ИИ выключен.</b>\nВключи его в <code>.cfg ai</code>  «ИИ-помощник».";
+            let html = "<b>ИИ выключен.</b>\nВключи его в <code>.cfg ai</code> — «ИИ-помощник».";
             return answer_html(ctx, html.to_string()).await;
         }
-        match request_chat(
-            &ctx.account,
-            "Ты — умный и точный ассистент пользователя Telegram-юзбота hetor. Отвечай по делу, на языке пользователя; если не уверен — честно скажи. Не выдумывай API и факты.",
-            prompt,
-            1200,
-        )
-        .await
-        {
+        let user_content = build_user_content(reply_context.as_deref(), prompt);
+        let memory = memory_enabled(&ctx.account);
+        let mut history = if memory {
+            load_history(&ctx.account, ctx.chat_id)
+        } else {
+            Vec::new()
+        };
+        let mut messages = vec![json!({"role": "system", "content": AI_SYSTEM_PROMPT})];
+        if memory {
+            for entry in &history {
+                messages.push(entry.clone());
+            }
+        }
+        messages.push(json!({"role": "user", "content": user_content}));
+        match request_messages(&ctx.account, &messages, 1400, 0.4).await {
             Ok(text) => {
+                if memory {
+                    append_history(&mut history, user_content, text.clone());
+                    save_history(&ctx.account, ctx.chat_id, &history);
+                }
                 let html = format!(
                     "<blockquote expandable>{}</blockquote>",
-                    escape_html(&text).replace('\n', "<br>")
+                    escape_html(text.trim()).replace('\n', "<br>")
                 );
-                answer_html(ctx, html).await
+                send_ai_answer(ctx, html).await
             }
             Err(err) => {
                 let html = format!(
@@ -67,6 +88,137 @@ impl Module for AiModule {
             }
         }
     }
+}
+
+const AI_SYSTEM_PROMPT: &str = "Ты — умный и точный ИИ-ассистент, встроенный в Telegram-юзбот nexors. Отвечай по делу и на языке пользователя; если не уверен — честно скажи. Не выдумывай факты и API. Учитывай предыдущие сообщения диалога в этом чате. Если в запросе есть блок «Сообщение, на которое отвечает пользователь», прочитай это сообщение и учти его в ответе; если отдельного вопроса нет — ответь на это сообщение по существу.";
+
+const MAX_HISTORY_MESSAGES: usize = 12;
+const HISTORY_MESSAGE_CHARS: usize = 2000;
+const REPLY_CHARS: usize = 3500;
+
+fn clip_text(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(limit).collect();
+    out.push('…');
+    out
+}
+
+fn is_reset_command(text: &str) -> bool {
+    matches!(
+        text.trim().to_lowercase().as_str(),
+        "сброс" | "очистить" | "забудь" | "reset" | "clear"
+    )
+}
+
+fn build_user_content(reply: Option<&str>, prompt: &str) -> String {
+    let mut content = String::new();
+    let reply = reply.map(str::trim).filter(|text| !text.is_empty());
+    if let Some(reply) = reply {
+        content.push_str("Сообщение, на которое отвечает пользователь:\n");
+        content.push_str(&clip_text(reply, REPLY_CHARS));
+        content.push_str("\n\n");
+    }
+    let prompt = prompt.trim();
+    if prompt.is_empty() && reply.is_some() {
+        content.push_str("Запрос пользователя: ответь на это сообщение по существу.");
+    } else if !prompt.is_empty() {
+        content.push_str("Запрос пользователя:\n");
+        content.push_str(prompt);
+    }
+    content
+}
+
+async fn fetch_reply_context(ctx: &CommandContext) -> Option<String> {
+    let message = ctx.reply_message().await?;
+    let text = hetor_tl::message_text(&message);
+    let body = if text.trim().is_empty() {
+        "[сообщение без текста — возможно, медиа, стикер или файл]".to_string()
+    } else {
+        clip_text(text.trim(), REPLY_CHARS)
+    };
+    let sender = hetor_tl::message_sender_info(&message).map(|info| match info.username {
+        Some(username) if !username.is_empty() => format!("{} (@{})", info.first_name, username),
+        _ => info.first_name,
+    });
+    match sender {
+        Some(who) if !who.trim().is_empty() => Some(format!("От: {who}\n{body}")),
+        _ => Some(body),
+    }
+}
+
+fn memory_enabled(account: &Arc<crate::runtime::AccountRuntime>) -> bool {
+    store_bool(account, "ai.memory", true)
+}
+
+fn history_key(chat_id: i64) -> String {
+    format!("ai.history.{chat_id}")
+}
+
+fn load_history(account: &Arc<crate::runtime::AccountRuntime>, chat_id: i64) -> Vec<Value> {
+    account
+        .store
+        .lock()
+        .ok()
+        .and_then(|store| store.get::<Vec<Value>>(&history_key(chat_id)))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| {
+            matches!(item.get("role").and_then(Value::as_str), Some("user" | "assistant"))
+                && item
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(|text| !text.trim().is_empty())
+                    .unwrap_or(false)
+        })
+        .collect()
+}
+
+fn save_history(account: &Arc<crate::runtime::AccountRuntime>, chat_id: i64, history: &[Value]) {
+    if let Ok(mut store) = account.store.lock() {
+        let _ = store.set(&history_key(chat_id), &history.to_vec());
+        let _ = store.save();
+    }
+}
+
+fn clear_history(account: &Arc<crate::runtime::AccountRuntime>, chat_id: i64) {
+    if let Ok(mut store) = account.store.lock() {
+        let _ = store.remove(&history_key(chat_id));
+        let _ = store.save();
+    }
+}
+
+fn append_history(history: &mut Vec<Value>, user: String, assistant: String) {
+    history.push(json!({"role": "user", "content": clip_text(&user, HISTORY_MESSAGE_CHARS)}));
+    history.push(json!({"role": "assistant", "content": clip_text(&assistant, HISTORY_MESSAGE_CHARS)}));
+    if history.len() > MAX_HISTORY_MESSAGES {
+        let drain = history.len() - MAX_HISTORY_MESSAGES;
+        history.drain(0..drain);
+    }
+    while history.first().and_then(|item| item.get("role")).and_then(Value::as_str) == Some("assistant") {
+        history.remove(0);
+    }
+}
+
+async fn send_ai_answer(ctx: &CommandContext, html: String) -> anyhow::Result<()> {
+    if let Some(target) = ctx.reply_to {
+        let rich = ctx.account.sanitize_html(html.clone());
+        if ctx.account.tg.send_html(ctx.peer, rich.clone(), Some(target), false).await.is_ok() {
+            if ctx.outgoing && ctx.message_id > 0 {
+                let _ = ctx.account.tg.delete_message(ctx.peer, ctx.message_id).await;
+            }
+            return Ok(());
+        }
+        let plain = ctx.account.sanitize_text(html_to_plain(&rich));
+        if ctx.account.tg.send_text(ctx.peer, plain, Some(target), false).await.is_ok() {
+            if ctx.outgoing && ctx.message_id > 0 {
+                let _ = ctx.account.tg.delete_message(ctx.peer, ctx.message_id).await;
+            }
+            return Ok(());
+        }
+    }
+    answer_html(ctx, html).await
 }
 
 async fn answer_html(ctx: &CommandContext, html: String) -> anyhow::Result<()> {
@@ -189,6 +341,19 @@ async fn request_chat(
     user: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
+    let messages = vec![
+        json!({"role": "system", "content": system}),
+        json!({"role": "user", "content": user}),
+    ];
+    request_messages(account, &messages, max_tokens, 0.05).await
+}
+
+async fn request_messages(
+    account: &Arc<crate::runtime::AccountRuntime>,
+    messages: &[Value],
+    max_tokens: u32,
+    temperature: f64,
+) -> Result<String, String> {
     let Some(settings) = resolve_ai(account) else {
         return Err("ИИ не настроен".to_string());
     };
@@ -203,11 +368,8 @@ async fn request_chat(
     let client = builder.build().map_err(|err| err.to_string())?;
     let body = json!({
         "model": settings.model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user}
-        ],
-        "temperature": 0.05,
+        "messages": messages,
+        "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": false
     });
@@ -267,7 +429,7 @@ struct Review {
 
 async fn review_code(account: &Arc<crate::runtime::AccountRuntime>, source: &str, file_name: &str) -> Result<Review, String> {
     let truncated: String = source.chars().take(120_000).collect();
-    let system = "Ты — эксперт по безопасности Telegram-юзерботов (hetor-совместимые Python-модули). \
+    let system = "Ты — эксперт по безопасности Telegram-юзерботов (nexors-совместимые Python-модули). \
 Проанализируй код модуля на вредоносное поведение: кража сессий/токенов/паролей/файлов пользователя, отправка данных на сторонние серверы, \
 обфусцированный код и exec/eval, скачивание и запуск внешнего кода, массовая рассылка/спам, самораспространение, удаление или шифрование файлов, \
 майнинг, скрытая слежка, обход разрешений. Не проверяй синтаксис и не сообщай об ошибках кода — это делает компилятор. \
@@ -323,7 +485,7 @@ fn parse_review(text: &str) -> (bool, String, String) {
 
 async fn fix_code(account: &Arc<crate::runtime::AccountRuntime>, source: &str, error: &str) -> Result<String, String> {
     let truncated: String = source.chars().take(120_000).collect();
-    let system = "Ты исправляешь Python-модуль для hetor-совместимого юзербота. \
+    let system = "Ты исправляешь Python-модуль для nexors-совместимого юзербота. \
 Верни ТОЛЬКО исправленный код модуля без markdown-разметки и без пояснений. Сохрани класс модуля, декораторы @loader.command, \
 strings, meta-комментарии и исходную функциональность. Исправь указанную ошибку и совместимость с loader.Module / utils.";
     let user = format!("Ошибка:\n{error}\n\nКод модуля:\n```python\n{truncated}\n```");
@@ -775,4 +937,53 @@ pub async fn handle_callback(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_history_is_trimmed_and_starts_with_user() {
+        let mut history = Vec::new();
+        for index in 0..10 {
+            append_history(&mut history, format!("q{index}"), format!("a{index}"));
+        }
+        assert_eq!(history.len(), MAX_HISTORY_MESSAGES);
+        assert_eq!(
+            history.first().and_then(|item| item.get("role")).and_then(Value::as_str),
+            Some("user")
+        );
+        assert_eq!(
+            history.last().and_then(|item| item.get("content")).and_then(Value::as_str),
+            Some("a9")
+        );
+    }
+
+    #[test]
+    fn reply_context_is_included_in_prompt() {
+        let content = build_user_content(Some("Привет, как дела?"), "Переведи на английский");
+        assert!(content.contains("Сообщение, на которое отвечает пользователь"));
+        assert!(content.contains("Привет, как дела?"));
+        assert!(content.contains("Переведи на английский"));
+        let only_reply = build_user_content(Some("Текст сообщения"), "");
+        assert!(only_reply.contains("ответь на это сообщение"));
+        assert!(build_user_content(None, "вопрос").contains("Запрос пользователя"));
+    }
+
+    #[test]
+    fn reset_commands_are_recognized() {
+        assert!(is_reset_command("Сброс"));
+        assert!(is_reset_command(" clear "));
+        assert!(!is_reset_command("сбрось настройки"));
+    }
+
+    #[test]
+    fn clipping_adds_ellipsis() {
+        let text = "а".repeat(30);
+        let clipped = clip_text(&text, 10);
+        assert_eq!(clipped.chars().count(), 11);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(clip_text("коротко", 10), "коротко");
+    }
 }

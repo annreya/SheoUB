@@ -951,8 +951,8 @@ async fn cmd_selftest(
     let cfg_checks: [(&str, &str, &str); 7] = [
         (
             "ai",
-            ".cfg ai enabled false && check_malicious false && fix_errors false && model test-model && base_url http://127.0.0.1:9/v1 && api_key sk-test",
-            ".cfg ai enabled reset && check_malicious reset && fix_errors reset && model reset && base_url reset && api_key reset",
+            ".cfg ai enabled false && check_malicious false && fix_errors false && memory false && model test-model && base_url http://127.0.0.1:9/v1 && api_key sk-test",
+            ".cfg ai enabled reset && check_malicious reset && fix_errors reset && memory reset && model reset && base_url reset && api_key reset",
         ),
         (
             "help",
