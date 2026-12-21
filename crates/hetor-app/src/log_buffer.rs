@@ -24,13 +24,15 @@ impl LogEntry {
     }
 
     pub fn format_line(&self) -> String {
-        format!(
-            "{} {:<8} {}: {}",
-            format_timestamp(self.timestamp),
-            self.level,
-            self.target,
-            self.message
-        )
+        let timestamp = format_timestamp(self.timestamp);
+        let time = timestamp.get(11..).unwrap_or(&timestamp);
+        let parts: Vec<&str> = self.target.split("::").collect();
+        let target = if parts.len() > 2 {
+            format!("{}::{}", parts[parts.len() - 2], parts[parts.len() - 1])
+        } else {
+            parts.last().copied().unwrap_or(&self.target).to_string()
+        };
+        format!("{time} {:<7} {}: {}", self.level, target, self.message)
     }
 }
 

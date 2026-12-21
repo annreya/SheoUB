@@ -17,6 +17,8 @@ pub async fn send_article(
     title: &str,
     description: &str,
     html: String,
+    reply_to: Option<i32>,
+    topic_id: Option<i32>,
 ) -> anyhow::Result<()> {
     if account.bot_api().is_none() {
         anyhow::bail!("inline bot is not running");
@@ -38,7 +40,11 @@ pub async fn send_article(
         },
     );
     account.remember_panel_peer(chat_id, peer);
-    if let Err(err) = account.tg.send_inline_result(&username, &token, peer).await {
+    if let Err(err) = account
+        .tg
+        .send_inline_result(&username, &token, peer, reply_to, topic_id)
+        .await
+    {
         let _ = account.take_inline_unit(&token);
         return Err(err);
     }

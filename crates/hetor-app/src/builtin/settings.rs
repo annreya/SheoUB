@@ -621,13 +621,21 @@ impl SettingsModule {
         hetor_core::util::atomic_write(&path, &bytes)?;
         let path_text = path.display().to_string();
         let count = map.len().to_string();
-        self.reply_tf(
-            ctx,
-            true,
+        let caption = tf(
+            ctx.lang,
             "settings.aliasload_saved",
             &[("path", &path_text), ("count", &count)],
-        )
-        .await
+        );
+        ctx.account
+            .tg
+            .send_document(
+                ctx.peer,
+                &path,
+                Some(ctx.account.sanitize_text(caption)).filter(|value| !value.is_empty()),
+                ctx.reply_target(),
+            )
+            .await?;
+        Ok(())
     }
 
     async fn toggle_cmd(&self, ctx: &CommandContext) -> anyhow::Result<()> {
@@ -981,13 +989,29 @@ impl SettingsModule {
         let lang = ctx.lang;
         let theme = ctx.account.theme();
         let page = Page::new()
-            .h2(format!("{} {}", theme.icons.info, t(lang, "settings.installation_title")))
-            .list(vec![
-                t(lang, "settings.install_docker"),
-                t(lang, "settings.install_source"),
-                t(lang, "settings.install_env"),
-                t(lang, "settings.install_login"),
-            ])
+            .h1(format!("{} Установка hetor", theme.icons.info))
+            .p("hetor — модульный Telegram-юзербот на Rust с Rich-интерфейсом. Выберите удобный способ установки.")
+            .h3("Linux / VDS")
+            .code(
+                Some("bash"),
+                "git clone https://github.com/annreya/hetor.git\ncd hetor\ncargo build --release\n./target/release/hetor login --phone +79000000000\n./target/release/hetor run",
+            )
+            .h3("Docker")
+            .code(
+                Some("bash"),
+                "cp .env.example .env\ndocker compose build\ndocker compose run --rm hetor login --phone +79000000000\ndocker compose up -d",
+            )
+            .h3("Windows")
+            .code(
+                Some("powershell"),
+                "git clone https://github.com/annreya/hetor.git\ncd hetor\ncargo build --release\n.\\target\\release\\hetor.exe login --phone +79000000000\n.\\target\\release\\hetor.exe run",
+            )
+            .divider()
+            .p("Понадобятся Rust 1.85+ и API-данные Telegram с my.telegram.org (HETOR_API_ID и HETOR_API_HASH или api_id/api_hash в config.toml). После входа запустите .help и настройте юзербота под себя.")
+            .buttons(vec![vec![
+                hetor_ui::Button::url("GitHub", "https://github.com/annreya/hetor"),
+                hetor_ui::Button::url("Issues", "https://github.com/annreya/hetor/issues"),
+            ]])
             .footer(tf(lang, "settings.installation_footer", &[("prefix", &ctx.account.prefix())]));
         ctx.reply_page(page).await
     }

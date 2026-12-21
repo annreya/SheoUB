@@ -599,6 +599,7 @@ impl AccountRuntime {
         chat_id: i64,
         page: &Page,
         reply_to: Option<i32>,
+        topic_id: Option<i32>,
     ) -> anyhow::Result<()> {
         let delay = self.rate_limit_delay();
         if !delay.is_zero() {
@@ -608,9 +609,18 @@ impl AccountRuntime {
         let fallback = self.sanitize_text(truncate(&page.render_text(), 4000));
         if self.bot_api().is_some() {
             let (title, description) = page_title_description(page, &fallback);
-            if crate::inline_panel::send_article(self, peer, chat_id, &title, &description, html.clone())
-                .await
-                .is_ok()
+            if crate::inline_panel::send_article(
+                self,
+                peer,
+                chat_id,
+                &title,
+                &description,
+                html.clone(),
+                reply_to,
+                topic_id,
+            )
+            .await
+            .is_ok()
             {
                 return Ok(());
             }
@@ -625,8 +635,8 @@ impl AccountRuntime {
             let html = page.render_html();
             return self.answer_html(ctx, html, true).await;
         }
-        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-        self.send_page(ctx.peer, ctx.chat_id, &page, reply_to).await?;
+        let reply_to = ctx.reply_target();
+        self.send_page(ctx.peer, ctx.chat_id, &page, reply_to, ctx.topic_id).await?;
         if ctx.outgoing && ctx.message_id > 0 {
             let _ = self.tg.delete_message(ctx.peer, ctx.message_id).await;
         }
@@ -681,7 +691,7 @@ impl AccountRuntime {
         let html = self.sanitize_html(html);
         let fallback = self.sanitize_text(fallback);
         let (html, fallback) = self.filter_grep(ctx, html, fallback);
-        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+        let reply_to = ctx.reply_target();
         let interactive = rich_needs_bot(&html);
         if !interactive {
             if ctx.outgoing && ctx.message_id > 0
@@ -706,9 +716,18 @@ impl AccountRuntime {
         let has_media = html.contains("<img") || html.contains("<figure");
         if !has_media && self.bot_api().is_some() {
             let (title, description) = html_title_description(&html, &fallback);
-            if crate::inline_panel::send_article(self, ctx.peer, ctx.chat_id, &title, &description, html.clone())
-                .await
-                .is_ok()
+            if crate::inline_panel::send_article(
+                self,
+                ctx.peer,
+                ctx.chat_id,
+                &title,
+                &description,
+                html.clone(),
+                reply_to,
+                ctx.topic_id,
+            )
+            .await
+            .is_ok()
             {
                 if ctx.outgoing && ctx.message_id > 0 {
                     let _ = self.tg.delete_message(ctx.peer, ctx.message_id).await;
@@ -756,13 +775,12 @@ impl AccountRuntime {
                 return Ok(());
             }
         }
+        let reply_to = ctx.reply_target();
         if !interactive {
-            let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
             if self.tg.send_html(ctx.peer, html.clone(), reply_to, false).await.is_ok() {
                 return Ok(());
             }
         }
-        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
         let has_media = html.contains("<img") || html.contains("<figure");
         if !has_media && self.bot_api().is_some() {
             let (title, description) = html_title_description(&html, &fallback);
@@ -773,6 +791,8 @@ impl AccountRuntime {
                 &title,
                 &description,
                 html.clone(),
+                reply_to,
+                ctx.topic_id,
             )
             .await
             .is_ok()

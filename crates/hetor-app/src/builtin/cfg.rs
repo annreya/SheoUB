@@ -975,6 +975,8 @@ pub async fn send_menu(
             &hetor_core::util::truncate(&title, 80),
             &hetor_core::util::truncate(&description, 120),
             html.clone(),
+            ctx.reply_target(),
+            ctx.topic_id,
         )
         .await
         .is_ok()
@@ -982,7 +984,7 @@ pub async fn send_menu(
             return Ok(());
         }
     }
-    let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+    let reply_to = ctx.reply_target();
     account.tg.send_text(ctx.peer, fallback, reply_to, false).await?;
     Ok(())
 }

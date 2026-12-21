@@ -66,6 +66,8 @@ pub struct CommandContext {
     pub sender_id: i64,
     pub is_private: bool,
     pub outgoing: bool,
+    /// Forum topic root id when the command came from a topic.
+    pub topic_id: Option<i32>,
     pub lang: Lang,
     /// Pattern from `| grep <text>` when the Grep setting is enabled.
     pub grep: Option<String>,
@@ -88,6 +90,12 @@ impl CommandContext {
 
     pub fn arg_list(&self) -> Vec<&str> {
         self.args.split_whitespace().collect()
+    }
+
+    /// Reply target for sending into the same forum topic (or replying to the command message).
+    pub fn reply_target(&self) -> Option<i32> {
+        self.topic_id
+            .or_else(|| if self.message_id > 0 { Some(self.message_id) } else { None })
     }
 
     /// Sends a rich reply into the chat where the command came from.

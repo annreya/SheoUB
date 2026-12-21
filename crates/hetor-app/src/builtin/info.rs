@@ -118,11 +118,7 @@ async fn send_info_html(
     let account = &ctx.account;
     let html = account.sanitize_html(html);
     let fallback = account.sanitize_text(html_to_plain(&html));
-    let reply_to = if ctx.message_id > 0 {
-        Some(ctx.message_id)
-    } else {
-        None
-    };
+    let reply_to = ctx.reply_target();
     let too_long_for_caption = html_to_plain(&html).chars().count() > 900;
     if ctx.outgoing && ctx.message_id > 0 && !too_long_for_caption {
         if let Some(bytes) = photo.as_ref() {
@@ -150,6 +146,8 @@ async fn send_info_html(
                 "Info",
                 "hetor",
                 rich_html,
+                ctx.reply_target(),
+                ctx.topic_id,
             )
             .await
             .is_ok()

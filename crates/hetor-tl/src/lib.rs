@@ -237,6 +237,39 @@ impl AccountClient {
         message: &ChatMessage,
     ) -> anyhow::Result<Option<(String, Vec<u8>)>> {
         use grammers_client::media::Media;
+        if let Some(tl::enums::RichMessage::Message(rich)) = message.rich_message() {
+            if let Some(doc) = rich.documents.first() {
+                let name = doc_name(doc).unwrap_or_else(|| "file.bin".to_string());
+                let dir = std::env::temp_dir().join("gigatool").join("hetor-downloads");
+                std::fs::create_dir_all(&dir)?;
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let path = dir.join(format!("{}-{nanos}.bin", std::process::id()));
+                let grammers_doc = grammers_client::media::Document {
+                    raw: tl::types::MessageMediaDocument {
+                        nopremium: false,
+                        spoiler: false,
+                        video: false,
+                        round: false,
+                        voice: false,
+                        document: Some(doc.clone()),
+                        alt_documents: None,
+                        video_cover: None,
+                        video_timestamp: None,
+                        ttl_seconds: None,
+                    },
+                };
+                self.client
+                    .download_media(&grammers_doc, &path)
+                    .await
+                    .map_err(|err| anyhow::anyhow!("download failed: {err}"))?;
+                let bytes = std::fs::read(&path)?;
+                let _ = std::fs::remove_file(&path);
+                return Ok(Some((name, bytes)));
+            }
+        }
         let Some(media) = message.media() else {
             return Ok(None);
         };
@@ -706,20 +739,82 @@ impl AccountClient {
         bot_username: &str,
         query: &str,
         peer: PeerRef,
+        reply_to: Option<i32>,
+        topic_id: Option<i32>,
     ) -> anyhow::Result<()> {
         let Some(bot) = self.resolve_username(bot_username).await? else {
             anyhow::bail!("inline bot @{bot_username} not found");
         };
+        let bot_input: tl::enums::InputUser = bot.into();
+        let peer_input: tl::enums::InputPeer = peer.into();
         let future = async {
-            let mut results = self.client.inline_query(bot, query);
-            match results.next().await {
-                Ok(Some(result)) => result
-                    .send(peer)
-                    .await
-                    .map_err(|err| anyhow::anyhow!("sendInlineBotResult failed: {err}")),
-                Ok(None) => anyhow::bail!("inline bot returned no results"),
-                Err(err) => anyhow::bail!("inline query failed: {err}"),
-            }
+            let results = self
+                .client
+                .invoke(&tl::functions::messages::GetInlineBotResults {
+                    bot: bot_input,
+                    peer: peer_input.clone(),
+                    geo_point: None,
+                    query: query.to_string(),
+                    offset: String::new(),
+                })
+                .await
+                .map_err(|err| anyhow::anyhow!("inline query failed: {err}"))?;
+            let tl::enums::messages::BotResults::Results(results) = results;
+            let Some(first) = results.results.first() else {
+                anyhow::bail!("inline bot returned no results");
+            };
+            let result_id = match first {
+                tl::enums::BotInlineResult::Result(item) => item.id.clone(),
+                tl::enums::BotInlineResult::BotInlineMediaResult(item) => item.id.clone(),
+            };
+            let reply = if let Some(topic) = topic_id {
+                Some(tl::enums::InputReplyTo::Message(tl::types::InputReplyToMessage {
+                    reply_to_msg_id: reply_to.unwrap_or(topic),
+                    top_msg_id: Some(topic),
+                    reply_to_peer_id: None,
+                    quote_text: None,
+                    quote_entities: None,
+                    quote_offset: None,
+                    monoforum_peer_id: None,
+                    todo_item_id: None,
+                    poll_option: None,
+                    quote_rich: None,
+                }))
+            } else {
+                reply_to.map(|id| {
+                    tl::enums::InputReplyTo::Message(tl::types::InputReplyToMessage {
+                        reply_to_msg_id: id,
+                        top_msg_id: None,
+                        reply_to_peer_id: None,
+                        quote_text: None,
+                        quote_entities: None,
+                        quote_offset: None,
+                        monoforum_peer_id: None,
+                        todo_item_id: None,
+                        poll_option: None,
+                        quote_rich: None,
+                    })
+                })
+            };
+            self.client
+                .invoke(&tl::functions::messages::SendInlineBotResult {
+                    silent: false,
+                    background: false,
+                    clear_draft: false,
+                    hide_via: false,
+                    peer: peer_input,
+                    reply_to: reply,
+                    random_id: rand::random::<i64>(),
+                    query_id: results.query_id,
+                    id: result_id,
+                    schedule_date: None,
+                    send_as: None,
+                    quick_reply_shortcut: None,
+                    allow_paid_stars: None,
+                })
+                .await
+                .map_err(|err| anyhow::anyhow!("sendInlineBotResult failed: {err}"))?;
+            Ok::<(), anyhow::Error>(())
         };
         match tokio::time::timeout(std::time::Duration::from_secs(15), future).await {
             Ok(result) => result,
@@ -1076,11 +1171,47 @@ pub async fn message_peer_ref(message: &ChatMessage) -> anyhow::Result<Option<Pe
     Ok(peer)
 }
 
+
+/// Extracts the file name from a TL document's attributes.
+pub fn doc_name(doc: &tl::enums::Document) -> Option<String> {
+    let tl::enums::Document::Document(doc) = doc else {
+        return None;
+    };
+    for attr in &doc.attributes {
+        if let tl::enums::DocumentAttribute::Filename(file) = attr {
+            if !file.file_name.is_empty() {
+                return Some(file.file_name.clone());
+            }
+        }
+    }
+    None
+}
+
 /// Extracts the id of the message being replied to, if any.
+/// A forum topic root (non-reply message in a topic) is not treated as a reply.
 pub fn reply_to_message_id(message: &ChatMessage) -> Option<i32> {
     match message.reply_header()? {
-        tl::enums::MessageReplyHeader::Header(header) => header.reply_to_msg_id,
+        tl::enums::MessageReplyHeader::Header(header) => {
+            if header.forum_topic {
+                match (header.reply_to_top_id, header.reply_to_msg_id) {
+                    (Some(top), Some(reply)) if reply != top => Some(reply),
+                    _ => None,
+                }
+            } else {
+                header.reply_to_msg_id
+            }
+        }
         tl::enums::MessageReplyHeader::MessageReplyStoryHeader(_) => None,
+    }
+}
+
+/// Returns the forum topic root id for a message posted inside a topic.
+pub fn topic_id(message: &ChatMessage) -> Option<i32> {
+    match message.reply_header()? {
+        tl::enums::MessageReplyHeader::Header(header) if header.forum_topic => {
+            header.reply_to_top_id.or(header.reply_to_msg_id)
+        }
+        _ => None,
     }
 }
 

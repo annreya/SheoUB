@@ -303,6 +303,8 @@ impl SecurityModule {
                 &title,
                 "hetor",
                 html,
+                ctx.reply_target(),
+                ctx.topic_id,
             )
             .await
             .is_ok()
@@ -354,6 +356,8 @@ impl SecurityModule {
             &title,
             "hetor",
             html.clone(),
+            ctx.reply_target(),
+            ctx.topic_id,
         )
         .await
         .is_err()

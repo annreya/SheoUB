@@ -867,7 +867,7 @@ impl LoaderModule {
                     ctx.peer,
                     &module.file,
                     Some(caption).filter(|value| !value.is_empty()),
-                    Some(ctx.message_id),
+                    ctx.reply_target(),
                 )
                 .await?;
             return Ok(());

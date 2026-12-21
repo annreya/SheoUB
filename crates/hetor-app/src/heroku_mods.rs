@@ -580,6 +580,7 @@ pub struct HerokuEvent {
     pub sender_id: i64,
     pub is_private: bool,
     pub reply_to: Option<i32>,
+    pub topic_id: Option<i32>,
     pub prefix: String,
     pub api: Option<Arc<crate::botapi::BotApi>>,
     pub inline_message_id: Option<String>,
@@ -1404,6 +1405,14 @@ fn chat_message_to_json(
     })
 }
 
+fn event_reply_target(event: &HerokuEvent, explicit: Option<i32>) -> Option<i32> {
+    if event.topic_id.is_some() {
+        event.topic_id
+    } else {
+        explicit.or(if event.message_id > 0 { Some(event.message_id) } else { None })
+    }
+}
+
 async fn handle_call(
     account: &Arc<AccountRuntime>,
     module: &HModule,
@@ -1489,7 +1498,8 @@ async fn handle_call(
             let peer = peer_for_chat(account, event, chat_id).await?;
             let document = params.get("document").cloned().unwrap_or(Value::Null);
             let caption = params.get("caption").and_then(Value::as_str).unwrap_or("").to_string();
-            let reply_to = params.get("reply_to").and_then(Value::as_i64).map(|v| v as i32);
+            let explicit_reply = params.get("reply_to").and_then(Value::as_i64).map(|v| v as i32);
+            let reply_to = event_reply_target(event, explicit_reply);
             if document.is_null() {
                 let buttons = params.get("buttons").cloned().unwrap_or_else(|| json!([]));
                 if buttons.as_array().map(|rows| !rows.is_empty()).unwrap_or(false) {
@@ -1497,9 +1507,18 @@ async fn handle_call(
                     let plain = hetor_core::util::html_to_plain(&caption);
                     let title = plain.lines().next().unwrap_or("hetor").chars().take(80).collect::<String>();
                     let desc = plain.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
-                    if crate::inline_panel::send_article(account, peer, chat_id, &title, &desc, html)
-                        .await
-                        .is_ok()
+                    if crate::inline_panel::send_article(
+                        account,
+                        peer,
+                        chat_id,
+                        &title,
+                        &desc,
+                        html,
+                        reply_to,
+                        event.topic_id,
+                    )
+                    .await
+                    .is_ok()
                     {
                         return Ok(json!({"id": 0, "chat_id": chat_id, "text": caption}));
                     }
@@ -1529,9 +1548,19 @@ async fn handle_call(
             let plain = hetor_core::util::html_to_plain(text);
             let title = plain.lines().next().unwrap_or("hetor").chars().take(80).collect::<String>();
             let desc = plain.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
-            crate::inline_panel::send_article(account, peer, chat_id, &title, &desc, html)
-                .await
-                .map_err(|err| CallError::rpc(err.to_string()))?;
+            let target = event_reply_target(event, None);
+            crate::inline_panel::send_article(
+                account,
+                peer,
+                chat_id,
+                &title,
+                &desc,
+                html,
+                target,
+                event.topic_id,
+            )
+            .await
+            .map_err(|err| CallError::rpc(err.to_string()))?;
             if let Some(mid) = params.get("message_id").and_then(Value::as_i64) {
                 let _ = account.tg.delete_message(peer, mid as i32).await;
             }
@@ -1586,19 +1615,29 @@ async fn handle_call(
             let chat_id = params.get("chat_id").and_then(Value::as_i64).unwrap_or(event.chat_id);
             let peer = peer_for_chat(account, event, chat_id).await?;
             let raw_text = params.get("text").and_then(Value::as_str).unwrap_or("");
-            let reply_to = params
+            let explicit_reply = params
                 .get("reply_to")
                 .and_then(Value::as_i64)
                 .map(|value| value as i32);
+            let reply_to = event_reply_target(event, explicit_reply);
             if let Some(buttons) = params.get("buttons") {
                 if buttons.as_array().map(|rows| !rows.is_empty()).unwrap_or(false) {
                     let html = build_inline_html(account, module, event, raw_text, buttons)?;
                     let plain = hetor_core::util::html_to_plain(raw_text);
                     let title = plain.lines().next().unwrap_or("hetor").chars().take(80).collect::<String>();
                     let desc = plain.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
-                    if crate::inline_panel::send_article(account, peer, chat_id, &title, &desc, html)
-                        .await
-                        .is_ok()
+                    if crate::inline_panel::send_article(
+                        account,
+                        peer,
+                        chat_id,
+                        &title,
+                        &desc,
+                        html,
+                        reply_to,
+                        event.topic_id,
+                    )
+                    .await
+                    .is_ok()
                     {
                         return Ok(json!({"id": 0, "chat_id": chat_id, "text": raw_text}));
                     }
@@ -2121,6 +2160,7 @@ pub async fn execute_callback(
         sender_id: account.id,
         is_private: chat_id > 0,
         reply_to: None,
+        topic_id: None,
         prefix: account.prefix(),
         api: Some(Arc::clone(&api)),
         inline_message_id: inline_message_id.map(str::to_string),

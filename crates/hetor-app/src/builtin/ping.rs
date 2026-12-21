@@ -39,7 +39,7 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
             .await?;
         (ctx.peer, ctx.message_id)
     } else {
-        let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
+        let reply_to = ctx.reply_target();
         let sent = ctx.account.tg.send_text(ctx.peer, initial, reply_to, false).await?;
         (ctx.peer, sent.id())
     };
@@ -124,6 +124,8 @@ pub async fn run(ctx: &CommandContext) -> anyhow::Result<()> {
             title,
             &hetor_core::util::truncate(&desc, 120),
             rich.clone(),
+            ctx.reply_target(),
+            ctx.topic_id,
         )
         .await
         .is_ok()

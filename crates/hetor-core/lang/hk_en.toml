@@ -729,6 +729,8 @@
 "who_to_blacklist" = " <b>Who to blacklist? Specify a numeric user ID or reply to their message (@username is not supported)</b>"
 "who_to_unblacklist" = " <b>Who to unblacklist? Specify a numeric user ID or reply to their message (@username is not supported)</b>"
 "_cmd_doc_addalias" = "<alias>[, alias...] <command> [args] - Create an alias. Specify the command without prefix. Example: addalias h help or addalias h, hlp && help -f"
+"_cmd_doc_loadaliases" = "<file.json> - Import aliases from a file or a replied file"
+"_cmd_doc_aliasload" = "Save aliases to aliases.json file"
 "_cmd_doc_aliases" = "Print all your aliases"
 "_cmd_doc_blacklist" = "[chat ID] [module] - Prevent the userbot (or only a module) from reacting in a chat, the current one by default. ID may include -100. Your own commands stop working in a blacklisted chat too, so unblacklist it from another chat: unblacklist <chat ID>"
 "_cmd_doc_blacklistuser" = "[ID|reply] - Prevent a user from running any commands. Without argument: the replied user or the PM peer. @username is not supported"

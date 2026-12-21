@@ -106,7 +106,8 @@ impl Module for BackupModule {
         match ctx.command {
             "backupall" => self.backup(ctx, BackupKind::All).await,
             "backupdb" => self.backup(ctx, BackupKind::Db).await,
-            "restoredb" | "restoreall" => self.restore_store_command(ctx).await,
+            "restoredb" => self.restore_store_command(ctx).await,
+            "restoreall" => self.restore_all_command(ctx).await,
             "backupmods" => self.backup(ctx, BackupKind::Mods).await,
             "restoremods" => self.restore_mods_command(ctx).await,
             "set_backup_period" => self.set_period(ctx).await,
@@ -269,6 +270,28 @@ impl BackupModule {
         }
     }
 
+    async fn restore_all_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
+        let lang = ctx.lang;
+        let theme = ctx.account.theme();
+        let Some(bytes) = self.resolve_restore_bytes(ctx).await else {
+            let page = Page::new()
+                .h2(format!("{} {}", theme.icons.warn, t(lang, "backup.title")))
+                .p(t(lang, "backup.no_backups"));
+            return ctx.reply_page(page).await;
+        };
+        match restore_all_bytes(&ctx.account, &bytes) {
+            Ok((store_count, mod_count)) => {
+                let page = Page::new()
+                    .h2(format!("{} {}", theme.icons.ok, t(lang, "backup.title")))
+                    .p(format!(
+                        "Полный бэкап восстановлен: база — {store_count}, модули — {mod_count}."
+                    ));
+                ctx.reply_page(page).await
+            }
+            Err(err) => self.restore_failed(ctx, &err).await,
+        }
+    }
+
     async fn restore_mods_command(&self, ctx: &CommandContext) -> anyhow::Result<()> {
         let lang = ctx.lang;
         let theme = ctx.account.theme();
@@ -373,6 +396,10 @@ pub fn build_all_backup(account: &AccountRuntime) -> anyhow::Result<(Vec<u8>, us
         .ok()
         .and_then(|cfg| serde_json::to_value(&*cfg).ok())
         .unwrap_or_default();
+    let mut mod_files = serde_json::Map::new();
+    let mut mod_count = 0usize;
+    let mod_root = crate::heroku_mods::modules_dir(&account.paths.root);
+    collect_files(&mod_root, &mod_root, &mut mod_files, &mut mod_count)?;
     let payload = json!({
         "format": 1,
         "plugin": "hetor-backup",
@@ -381,13 +408,17 @@ pub fn build_all_backup(account: &AccountRuntime) -> anyhow::Result<(Vec<u8>, us
         "account_id": account.id,
         "config": config_snapshot,
         "store": snapshot,
+        "modules": {
+            "format": "hetor-mods-1",
+            "files": Value::Object(mod_files),
+        },
     });
-    Ok((serde_json::to_vec_pretty(&payload)?, count))
+    Ok((serde_json::to_vec_pretty(&payload)?, count + mod_count))
 }
 
 /// Serializes plugin files (base64 file map) into a modules backup.
 pub fn build_mods_backup(account: &AccountRuntime) -> anyhow::Result<(Vec<u8>, usize)> {
-    let root = account.paths.plugins();
+    let root = crate::heroku_mods::modules_dir(&account.paths.root);
     let mut files = serde_json::Map::new();
     let mut count = 0usize;
     collect_files(&root, &root, &mut files, &mut count)?;
@@ -451,15 +482,18 @@ pub fn restore_store_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Resu
 /// Restores plugin files from raw modules backup bytes.
 pub fn restore_mods_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Result<usize> {
     let value: Value = serde_json::from_slice(raw)?;
-    if value.get("format").and_then(Value::as_str) != Some("hetor-mods-1") {
+    let files_value = if value.get("format").and_then(Value::as_str) == Some("hetor-mods-1") {
+        value.get("files").cloned().unwrap_or_else(|| json!({}))
+    } else if let Some(modules) = value.get("modules").and_then(Value::as_object) {
+        modules.get("files").cloned().unwrap_or_else(|| json!({}))
+    } else {
         anyhow::bail!("this is not a modules backup");
-    }
-    let files = value
-        .get("files")
-        .and_then(Value::as_object)
+    };
+    let files = files_value
+        .as_object()
         .cloned()
         .unwrap_or_default();
-    let root = account.paths.plugins();
+    let root = crate::heroku_mods::modules_dir(&account.paths.root);
     std::fs::create_dir_all(&root)?;
     let mut count = 0usize;
     for (rel, data) in files {
@@ -486,6 +520,18 @@ pub fn restore_mods_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Resul
         count += 1;
     }
     Ok(count)
+}
+
+/// Restores a full backup: store first, then modules when present.
+pub fn restore_all_bytes(account: &AccountRuntime, raw: &[u8]) -> anyhow::Result<(usize, usize)> {
+    let value: Value = serde_json::from_slice(raw)?;
+    let store_count = restore_store_bytes(account, raw)?;
+    let mod_count = if value.get("modules").is_some() {
+        restore_mods_bytes(account, raw).unwrap_or(0)
+    } else {
+        0
+    };
+    Ok((store_count, mod_count))
 }
 
 fn find_document_file_id(value: &Value) -> Option<&str> {
@@ -526,13 +572,18 @@ pub async fn handle_restore_callback(
     match api.get_file_bytes(&file_id).await {
         Ok(bytes) => {
             let result = match kind {
-                BackupKind::Mods => restore_mods_bytes(account, &bytes),
-                BackupKind::All | BackupKind::Db => restore_store_bytes(account, &bytes),
+                BackupKind::Mods => restore_mods_bytes(account, &bytes).map(|count| (count, 0)),
+                BackupKind::All => restore_all_bytes(account, &bytes),
+                BackupKind::Db => restore_store_bytes(account, &bytes).map(|count| (count, 0)),
             };
             match result {
-                Ok(count) => {
-                    api.answer_callback(cb_id, &format!("Восстановлено: {count}"), false)
-                        .await;
+                Ok((store_count, mod_count)) => {
+                    let message = if mod_count > 0 {
+                        format!("Восстановлено: база {store_count}, модули {mod_count}")
+                    } else {
+                        format!("Восстановлено: {store_count}")
+                    };
+                    api.answer_callback(cb_id, &message, false).await;
                 }
                 Err(err) => {
                     api.answer_callback(cb_id, &format!("Ошибка восстановления: {err}"), true)

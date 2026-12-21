@@ -102,6 +102,13 @@ fn error_log_html(entry: &log_buffer::LogEntry) -> (String, String) {
     let target = entry.target.as_str();
     let function = target.rsplit("::").next().unwrap_or(target);
     let file = entry.file.replace('\\', "/");
+    let file = file
+        .rsplitn(3, '/')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("/");
     let source = if entry.line > 0 && !file.is_empty() {
         format!("{file}:{}", entry.line)
     } else if !file.is_empty() {
@@ -131,6 +138,7 @@ async fn send_log_entries(
     peer: hetor_tl::PeerRef,
     reply_to: Option<i32>,
     topic_id: Option<i32>,
+    header: &str,
     entries: &[log_buffer::LogEntry],
 ) -> anyhow::Result<()> {
     let bot_ctx = if topic_id.is_some() {
@@ -148,11 +156,12 @@ async fn send_log_entries(
         None
     };
     let mut pending = String::new();
+    let mut header_sent = false;
     for entry in entries {
         let is_error = entry.weight >= 40 || entry.message.contains("Traceback");
         if is_error {
             if !pending.is_empty() {
-                send_code_chunks(account, peer, reply_to, &bot_ctx, &pending).await?;
+                send_code_chunks(account, peer, reply_to, &bot_ctx, &pending, header, &mut header_sent).await?;
                 pending.clear();
             }
             let (html, token) = error_log_html(entry);
@@ -182,7 +191,7 @@ async fn send_log_entries(
         }
     }
     if !pending.is_empty() {
-        send_code_chunks(account, peer, reply_to, &bot_ctx, &pending).await?;
+        send_code_chunks(account, peer, reply_to, &bot_ctx, &pending, header, &mut header_sent).await?;
     }
     Ok(())
 }
@@ -193,16 +202,32 @@ async fn send_code_chunks(
     reply_to: Option<i32>,
     bot_ctx: &Option<(std::sync::Arc<crate::botapi::BotApi>, i64, i64)>,
     logs: &str,
+    header: &str,
+    header_sent: &mut bool,
 ) -> anyhow::Result<()> {
-    let chunks: Vec<String> = logs
-        .chars()
-        .collect::<Vec<_>>()
-        .chunks(3500)
-        .map(|chunk| chunk.iter().collect::<String>())
-        .collect();
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for line in logs.lines() {
+        if !current.is_empty() && current.chars().count() + line.chars().count() + 1 > 3300 {
+            chunks.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push('\n');
+        }
+        current.push_str(line);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
     for chunk in chunks {
+        let prefix = if !*header_sent && !header.trim().is_empty() {
+            *header_sent = true;
+            format!("{header}\n")
+        } else {
+            String::new()
+        };
         let html = format!(
-            "<blockquote expandable><pre>{}</pre></blockquote>",
+            "{prefix}<pre><code class=\"language-log\">{}</code></pre>",
             escape_html(&chunk)
         );
         if let Some((api, chat_id, tid)) = bot_ctx {
@@ -394,17 +419,26 @@ impl TestModule {
             return ctx.account.answer_html(ctx, html, true).await;
         }
 
+        let version = env!("CARGO_PKG_VERSION");
+        let mut version_parts = version.split('.');
+        let v0 = version_parts.next().unwrap_or("0");
+        let v1 = version_parts.next().unwrap_or("0");
+        let v2 = version_parts.next().unwrap_or("0");
+        let mut header = hk_test(lang, "logs_caption");
+        for value in [&named_level, &v0.to_string(), &v1.to_string(), &v2.to_string(), &mods_suffix] {
+            header = header.replacen("{}", value, 1);
+        }
         match crate::forums::logs_topic(&ctx.account).await {
             Ok((topic_peer, topic_id)) => {
-                send_log_entries(&ctx.account, topic_peer, Some(topic_id), Some(topic_id), &entries).await?;
+                send_log_entries(&ctx.account, topic_peer, Some(topic_id), Some(topic_id), &header, &entries).await?;
                 let confirmation = ctx.account.sanitize_text(hk_test(lang, "logs_sent_topic"));
                 let html = format!("<p>{}</p>", escape_html(&confirmation));
                 ctx.account.answer_html(ctx, html, true).await?;
             }
             Err(err) => {
                 tracing::warn!("logs: cannot use service forum topic, falling back to chat: {err:#}");
-                let reply_to = if ctx.message_id > 0 { Some(ctx.message_id) } else { None };
-                send_log_entries(&ctx.account, ctx.peer, reply_to, None, &entries).await?;
+                let reply_to = ctx.reply_target();
+                send_log_entries(&ctx.account, ctx.peer, reply_to, None, &header, &entries).await?;
             }
         }
         Ok(())

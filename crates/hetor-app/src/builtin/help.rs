@@ -36,12 +36,12 @@ impl Module for HelpModule {
         vec![
             CommandDef::new("help", "hk.help._cmd_doc_help")
                 .aliases(&["h", "commands"])
-                .permission(Permission::Everyone)
+                .permission(Permission::Owner)
                 .usage("<команда|модуль>"),
             CommandDef::new("helphide", "hk.help._cmd_doc_helphide")
                 .permission(Permission::Owner)
                 .usage("<модуль…>"),
-            CommandDef::new("support", "cmd.support.desc").permission(Permission::Everyone),
+            CommandDef::new("support", "cmd.support.desc").permission(Permission::Owner),
         ]
     }
 
@@ -335,7 +335,7 @@ fn render_module_table(
             .map(|quote| quote.trim_end().to_string())
             .unwrap_or_else(|| "—".to_string());
         html.push_str(&format!(
-            "<tr><td>{button}</td><td>{commands}</td></tr>\n"
+            "<tr><td align=\"left\" valign=\"top\">{button}</td><td valign=\"top\">{commands}</td></tr>\n"
         ));
     }
     html.push_str("</table>\n");
@@ -560,12 +560,14 @@ pub(crate) async fn open_help_panel(
     peer: PeerRef,
     chat_id: i64,
     filter: HelpFilter,
+    reply_to: Option<i32>,
+    topic_id: Option<i32>,
 ) -> anyhow::Result<()> {
     let lang = account.lang();
     let theme = account.theme();
     let title = format!("{} {}", theme.icons.module, hk(lang, "help", "name"));
     let html = render_home(account, chat_id, 0, filter);
-    crate::inline_panel::send_article(account, peer, chat_id, &title, "hetor", html).await
+    crate::inline_panel::send_article(account, peer, chat_id, &title, "hetor", html, reply_to, topic_id).await
 }
 
 /// Sends the Rich Message module card into the chat where `.help <module>` was typed.
@@ -575,13 +577,15 @@ pub(crate) async fn open_module_panel(
     chat_id: i64,
     key: &str,
     filter: HelpFilter,
+    reply_to: Option<i32>,
+    topic_id: Option<i32>,
 ) -> anyhow::Result<()> {
     let entry = entry_by_key(account, key).ok_or_else(|| anyhow::anyhow!("unknown module"))?;
     let html = render_module(account, key, chat_id, 0, filter)
         .ok_or_else(|| anyhow::anyhow!("cannot render module"))?;
     let title = format!("{} {}", entry.icon, entry.name);
     let description = truncate(&entry.description, 80);
-    crate::inline_panel::send_article(account, peer, chat_id, &title, &description, html).await
+    crate::inline_panel::send_article(account, peer, chat_id, &title, &description, html, reply_to, topic_id).await
 }
 
 fn toggle_hidden(account: &AccountRuntime, hidden_key: &str) -> anyhow::Result<bool> {
@@ -1683,7 +1687,7 @@ impl HelpModule {
         if query.is_empty() {
             // Rich article with rich buttons is posted into this very chat via the inline bot.
             if ctx.account.bot_api().is_some()
-                && open_help_panel(&ctx.account, ctx.peer, ctx.chat_id, filter)
+                && open_help_panel(&ctx.account, ctx.peer, ctx.chat_id, filter, ctx.reply_target(), ctx.topic_id)
                     .await
                     .is_ok()
             {
@@ -1734,7 +1738,7 @@ impl HelpModule {
                     .map(|module| format!("py:{}", module.stem))
             };
             if let Some(key) = module_key {
-                if open_module_panel(&ctx.account, ctx.peer, ctx.chat_id, &key, filter)
+                if open_module_panel(&ctx.account, ctx.peer, ctx.chat_id, &key, filter, ctx.reply_target(), ctx.topic_id)
                     .await
                     .is_ok()
                 {
@@ -1761,12 +1765,7 @@ impl HelpModule {
                     })
                     .collect();
                 let mut page = Page::new()
-                    .h2(format!(
-                        "{} {} — {}",
-                        theme.icons.module,
-                        module.name(),
-                        t(lang, module.description_key())
-                    ))
+                    .h2(format!("{} {}", theme.icons.module, module.name()))
                     .p(t(lang, module.description_key()));
                 if commands.is_empty() {
                     page = page.p(t(lang, "help.no_commands"));
@@ -1847,7 +1846,7 @@ impl HelpModule {
             if owners.len() == 1 {
                 let entry = &owners[0];
                 if ctx.account.bot_api().is_some()
-                    && open_module_panel(&ctx.account, ctx.peer, ctx.chat_id, &entry.key, filter)
+                    && open_module_panel(&ctx.account, ctx.peer, ctx.chat_id, &entry.key, filter, ctx.reply_target(), ctx.topic_id)
                         .await
                         .is_ok()
                 {
@@ -1881,6 +1880,8 @@ impl HelpModule {
                     &format!("Команда {main_prefix}{}", query),
                     "Выберите модуль",
                     html,
+                    ctx.reply_target(),
+                    ctx.topic_id,
                 )
                 .await
                 .is_ok()

@@ -182,8 +182,7 @@ async fn handle_new_message(
     // A pending value input from `.cfg` consumes the next plain message from an owner/sudo user.
     let privileged_sender = outgoing
         || sender_for_prefix == owner_id
-        || account.owners_list().contains(&sender_for_prefix)
-        || account.sudo_list().contains(&sender_for_prefix);
+        || account.owners_list().contains(&sender_for_prefix);
     if privileged_sender && account.has_pending_input(chat) {
         let prefixes_owner = account.prefixes_for(owner_id);
         let trimmed = original_text.trim_start();
@@ -285,6 +284,7 @@ async fn handle_new_message(
             peer,
             message_id: message.id(),
             reply_to: hetor_tl::reply_to_message_id(message),
+            topic_id: hetor_tl::topic_id(message),
         },
     )
     .await
@@ -349,6 +349,7 @@ pub async fn handle_draft_text(
             peer,
             message_id: 0,
             reply_to: None,
+            topic_id: None,
         },
     )
     .await
@@ -422,6 +423,7 @@ struct CmdInput {
     peer: PeerRef,
     message_id: i32,
     reply_to: Option<i32>,
+    topic_id: Option<i32>,
 }
 
 async fn execute_prefixed_command(
@@ -438,6 +440,7 @@ async fn execute_prefixed_command(
         peer,
         message_id,
         reply_to,
+        topic_id,
     } = input;
     let owner_id = account.id;
 
@@ -513,6 +516,7 @@ async fn execute_prefixed_command(
             peer,
             reply_to,
             message_id,
+            topic_id,
             &lookup_name,
             &args,
             sender_id,
@@ -599,6 +603,7 @@ async fn execute_prefixed_command(
         sender_id,
         is_private: chat > 0,
         outgoing,
+        topic_id,
         lang: account.lang(),
         grep,
     };
@@ -607,7 +612,7 @@ async fn execute_prefixed_command(
         Ok(()) => Ok(()),
         Err(err) => {
             error!("command `{}` failed: {err:#}", command.def.name);
-            send_command_error(account, peer, reply_to, message_id, &err.to_string()).await;
+            send_command_error(account, peer, reply_to, message_id, topic_id, &err.to_string()).await;
             Ok(())
         }
     }
@@ -636,6 +641,7 @@ async fn send_command_error(
     peer: PeerRef,
     reply_to: Option<i32>,
     message_id: i32,
+    topic_id: Option<i32>,
     error_text: &str,
 ) {
     let lang = account.lang();
@@ -655,7 +661,9 @@ async fn send_command_error(
     };
     let html = account.sanitize_html(html);
     let fallback = account.sanitize_text(html_to_plain(&html));
-    let target = reply_to.or(if message_id > 0 { Some(message_id) } else { None });
+    let target = topic_id.or_else(|| {
+        reply_to.or(if message_id > 0 { Some(message_id) } else { None })
+    });
     if account
         .tg
         .send_html(peer, html, target, false)
@@ -673,6 +681,7 @@ async fn run_heroku_command(
     peer: PeerRef,
     reply_to: Option<i32>,
     message_id: i32,
+    topic_id: Option<i32>,
     invoked: &str,
     args: &str,
     sender_id: i64,
@@ -724,6 +733,7 @@ async fn run_heroku_command(
         sender_id,
         is_private: chat > 0,
         reply_to,
+        topic_id,
         prefix,
         api: None,
         inline_message_id: None,
@@ -738,6 +748,7 @@ async fn run_heroku_command(
                 peer,
                 reply_to,
                 message_id,
+                topic_id,
                 &err.to_string(),
             )
             .await;
