@@ -23,16 +23,23 @@ impl LogEntry {
         self.weight
     }
 
-    pub fn format_line(&self) -> String {
+    /// Formats the entry grouped by `(time, level)`: the header `18:23:59 DEBUG` is emitted
+    /// once per group, followed by message lines without repeating the time and level.
+    pub fn format_grouped(&self, last_group: &mut Option<(String, String)>) -> String {
         let timestamp = format_timestamp(self.timestamp);
-        let time = timestamp.get(11..).unwrap_or(&timestamp);
-        let parts: Vec<&str> = self.target.split("::").collect();
-        let target = if parts.len() > 2 {
-            format!("{}::{}", parts[parts.len() - 2], parts[parts.len() - 1])
-        } else {
-            parts.last().copied().unwrap_or(&self.target).to_string()
-        };
-        format!("{time} {:<7} {}: {}", self.level, target, self.message)
+        let time = timestamp.get(11..).unwrap_or(&timestamp).to_string();
+        let key = (time.clone(), self.level.clone());
+        let mut out = String::new();
+        if last_group.as_ref() != Some(&key) {
+            if last_group.is_some() {
+                out.push('\n');
+            }
+            out.push_str(&format!("{time} {}\n", self.level));
+            *last_group = Some(key);
+        }
+        out.push_str(&self.message);
+        out.push('\n');
+        out
     }
 }
 

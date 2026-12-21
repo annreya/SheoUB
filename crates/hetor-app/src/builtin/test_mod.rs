@@ -159,12 +159,14 @@ async fn send_log_entries(
     };
     let mut pending = String::new();
     let mut header_sent = false;
+    let mut last_group: Option<(String, String)> = None;
     for entry in entries {
         let is_error = entry.weight >= 40 || entry.message.contains("Traceback");
         if is_error {
             if !pending.is_empty() {
                 send_code_chunks(account, peer, reply_to, &bot_ctx, &pending, header, &mut header_sent).await?;
                 pending.clear();
+                last_group = None;
             }
             let (html, token) = error_log_html(entry);
             if let Ok(mut store) = account.store.lock() {
@@ -188,8 +190,7 @@ async fn send_log_entries(
                     .await?;
             }
         } else {
-            pending.push_str(&entry.format_line());
-            pending.push('\n');
+            pending.push_str(&entry.format_grouped(&mut last_group));
         }
     }
     if !pending.is_empty() {
